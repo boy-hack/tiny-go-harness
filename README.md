@@ -205,10 +205,64 @@ MCP transports are available through `mcp.NewStdioTransport`, `mcp.NewHTTPTransp
 go run ./example/claw
 ```
 
+## Benchmark
+
+`eval` runs outcome-based benchmarks without changing the agent loop. Every case gets a separate workspace, a new agent, and an independent validation command. `example/bench` includes two Go-test-backed cases and uses the local OpenAI-compatible endpoint configured in that file:
+
+```sh
+go run ./example/bench
+```
+
+The command streams a result after each case and writes a complete JSON report to `benchmark-results/`. Workspaces default to `benchmark-workspaces/`; passing `-keep=false` removes successful workspaces. Failed workspaces are always retained for inspection. A failed case does not stop the suite, but the command exits non-zero after writing the report.
+
+Each result reports:
+
+- Pass/fail, failure stage, validation output, and workspace path.
+- Total, agent, and validation wall-clock durations, plus agent turns.
+- Input, output, cache-read, cache-write, reasoning, and total tokens. `total` is input + output + cache-read + cache-write; reasoning is already part of output and is not added twice.
+- Calls, failures, and cumulative duration for every tool, plus aggregate tool calls.
+- Provider retries, compactions, and turns/tokens/time spent recovering after the first tool failure.
+
+The default fixtures are written in Go and validated with `go test`, so they work on Windows and Linux. Custom cases may use `ValidateCommand` as an argument vector, or `ValidateScript` with PowerShell on Windows and `sh` elsewhere. Token counts are reported exactly as supplied by the provider; no monetary cost is inferred without model pricing. Run a suite repeatedly before comparing prompt or engine changes because model behavior is probabilistic.
+
+### Deterministic performance benchmarks
+
+Inspired by DeepSeek Harness's benchmark design, `example/perf` measures the production Harness loop with a deterministic provider and real local tools. No model or network service is used, so it isolates harness overhead from model latency:
+
+```sh
+go run ./example/perf
+```
+
+Each scenario runs in five fresh child processes with private temporary fixtures. The continuation case runs 800 real file reads through 100 model turns with a 100-turn preloaded history. The terminal case sends 1 MiB through the real bash tool. Reports retain every raw sample and calculate median, minimum, maximum, and P95 for wall time, peak process RSS, retained heap, and tool time. They also record the machine environment, workload, and timing boundaries.
+
+These are diagnostic baselines, not universal cross-machine limits. Compare reports measured on the same idle machine and do not run builds or other benchmarks concurrently.
+
+### SWE-bench patch generation
+
+`example/swebench` accepts official-style JSON or JSONL task data and generates an official-format predictions file while collecting per-task metrics:
+
+```sh
+go run ./example/swebench -data path/to/swe-bench-lite.json -instance sympy__sympy-20590
+```
+
+Without `-data`, it downloads and caches the first 100 SWE-bench Lite rows. `-limit 1` is the default; use `-limit 0` only when intending to run the entire downloaded set. Each task clones the public repository at `base_commit`, solves only from the supplied issue and local source, and exports `git diff` to `*.predictions.jsonl` after every task.
+
+`generated` means a patch was produced, not that the issue was resolved. Official fail-to-pass/pass-to-pass grading requires the separate SWE-bench Docker harness:
+
+```sh
+python -m swebench.harness.run_evaluation --dataset_name princeton-nlp/SWE-bench_Lite --predictions_path benchmark-results/swebench-<run>.predictions.jsonl --max_workers 1 --run_id <new-run-id>
+```
+
+Use a fresh run ID when evaluating a different patch because official results are cached by run and instance ID.
+
 ## Project Layout
 
 ```text
 example/claw/   Minimal executable example
+example/bench/  Executable benchmark suite and console report
+example/perf/   Fresh-process deterministic performance measurements
+example/swebench/ SWE-bench repository setup, patch generation, and metrics
+eval/           Isolated benchmark runner and per-case metrics
 harness/        Agent loop, events, history, and subagent orchestration
 llm/            Provider interface and provider-neutral message types
 provider/       Model API implementations

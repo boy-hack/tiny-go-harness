@@ -414,8 +414,5 @@ func firstText(values ...string) string {
 }
 
 func send(out chan<- Event, event Event) {
-	select {
-	case out <- event:
-	default:
-	}
+	out <- event
 }

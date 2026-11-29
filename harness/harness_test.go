@@ -52,6 +52,35 @@ func TestRunParallelToolsHistoryAndSteering(t *testing.T) {
 	}
 }
 
+func TestRunDoesNotDropBurstToolEvents(t *testing.T) {
+	var calls []llm.ContentBlock
+	registry := tools.NewRegistry()
+	registry.Register(echoTool{})
+	for index := 0; index < 128; index++ {
+		calls = append(calls, llm.ContentBlock{Type: llm.BlockToolUse, ID: string(rune(index + 1)), Name: "echo", Input: json.RawMessage(`{}`)})
+	}
+	model := &scripted{messages: []llm.Message{
+		{Content: calls, StopReason: llm.StopToolUse},
+		{Content: []llm.ContentBlock{{Type: llm.BlockText, Text: "done"}}, StopReason: llm.StopStop},
+	}}
+	agent, err := New(Config{Provider: model, Tools: registry, WorkDir: t.TempDir()}, "start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, ended := 0, 0
+	for event := range agent.Run(context.Background()) {
+		switch event.(type) {
+		case ToolStart:
+			started++
+		case ToolEnd:
+			ended++
+		}
+	}
+	if started != len(calls) || ended != len(calls) {
+		t.Fatalf("tool events = %d starts, %d ends; want %d", started, ended, len(calls))
+	}
+}
+
 func TestRunEmitsRetry(t *testing.T) {
 	model := &scripted{
 		messages:    []llm.Message{{Content: []llm.ContentBlock{{Type: llm.BlockText, Text: "done"}}, StopReason: llm.StopStop}},

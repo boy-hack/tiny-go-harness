@@ -1,2 +1,10 @@
 .idea
 claw.exe
+bench.exe
+benchmark-results/
+benchmark-workspaces/
+benchmark-data/
+.reference-deepseek-harness/
+.venv-swebench/
+logs/
+workbuddy__glm-5.3-flash-ioa.*.json
