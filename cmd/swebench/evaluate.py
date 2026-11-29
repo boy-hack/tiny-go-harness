@@ -26,7 +26,25 @@ import time
 from pathlib import Path
 
 
-def find_report(run_id: str) -> Path | None:
+def find_run_report(run_id: str) -> Path | None:
+    """Return the run-level report written to the working directory.
+
+    ``swebench.harness.run_evaluation`` writes one summary JSON per model as
+    ``<model>.<run_id>.json`` (for example ``group__free.swebench-smoke-5.json``)
+    in the current directory. It contains ``resolved_instances`` and
+    ``submitted_instances``, unlike the per-instance ``report.json`` files.
+    """
+    for candidate in sorted(Path.cwd().glob(f"*.{run_id}.json")):
+        try:
+            data = json.loads(candidate.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(data, dict) and "resolved_instances" in data:
+            return candidate
+    return None
+
+
+def find_instance_report(run_id: str) -> Path | None:
     root = Path("logs") / "run_evaluation" / run_id
     if not root.exists():
         return None
@@ -36,12 +54,14 @@ def find_report(run_id: str) -> Path | None:
 
 def summarize(report_path: Path) -> None:
     data = json.loads(report_path.read_text(encoding="utf-8"))
-    resolved = 0
-    total = 0
-    if isinstance(data, dict):
-        resolved = int(data.get("resolved", 0))
-        total = int(data.get("total", 0))
-    print(f"Resolved: {resolved}/{total}")
+    if isinstance(data, dict) and "resolved_instances" in data:
+        resolved = int(data.get("resolved_instances", 0))
+        submitted = int(data.get("submitted_instances", 0))
+        completed = int(data.get("completed_instances", 0))
+        errors = int(data.get("error_instances", 0))
+        print(f"Resolved: {resolved}/{submitted} (completed {completed}, errors {errors})")
+    else:
+        print(f"Resolved: {data.get('resolved', 0)}/{data.get('total', 0)}")
     print(f"Report: {report_path}")
 
 
@@ -81,9 +101,9 @@ def main() -> int:
     if result.returncode != 0:
         return result.returncode
 
-    report = find_report(run_id)
+    report = find_run_report(run_id) or find_instance_report(run_id)
     if report is None:
-        print(f"No report.json found under logs/run_evaluation/{run_id}", file=sys.stderr)
+        print(f"No report found for run_id {run_id}", file=sys.stderr)
         return 1
     summarize(report)
     return 0

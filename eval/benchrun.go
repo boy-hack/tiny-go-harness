@@ -44,6 +44,7 @@ type SwebenchOptions struct {
 	WorkRoot    string
 	Output      string
 	Predictions string
+	Feedback    string
 }
 
 // MicroHooks lets callers inject console progress reporting for a micro run.
@@ -160,6 +161,7 @@ func RunSwebench(ctx context.Context, opts SwebenchOptions, hooks SWEHooks) (SWE
 			WorkRoot: workRoot,
 			MaxTurns: opts.MaxTurns,
 			Timeout:  time.Duration(opts.Timeout) * time.Second,
+			Feedback: opts.Feedback,
 		},
 		OnStart:  hooks.OnStart,
 		OnResult: hooks.OnResult,

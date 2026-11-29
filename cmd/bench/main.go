@@ -27,8 +27,8 @@ func main() {
 	datasetURL := flag.String("dataset-url", "", "Hugging Face datasets-server JSON rows URL")
 	instance := flag.String("instance", "", "只运行指定 instance_id")
 	limit := flag.Int("limit", 1, "swebench 最多运行多少题；0 表示全部")
-	maxTurns := flag.Int("max-turns", 0, "swebench 每题最大轮数；0 使用默认 50")
-	timeout := flag.Int("timeout", 0, "swebench 每题超时秒数；0 使用默认 1800")
+	maxTurns := flag.Int("max-turns", 0, "swebench 每题最大轮数；0 使用默认 199")
+	timeout := flag.Int("timeout", 0, "swebench 每题超时秒数；0 使用默认 7200")
 
 	flag.Parse()
 

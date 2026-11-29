@@ -78,6 +78,14 @@ func main() {
 		}
 	}
 
+	// Reaching the turn budget is a normal termination for the harness loop,
+	// not a process failure. Terminal-Bench grades filesystem artifacts via its
+	// own verifier, so surface it as a non-zero exit only for hard failures such
+	// as provider or setup errors.
+	softErr := runErr != nil &&
+		(strings.HasPrefix(runErr.Error(), "reached ") ||
+			strings.HasPrefix(runErr.Error(), "goal not achieved"))
+
 	var output strings.Builder
 	if runErr != nil {
 		output.WriteString("error: ")
@@ -96,7 +104,7 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Println()
-	if runErr != nil {
+	if runErr != nil && !softErr {
 		os.Exit(1)
 	}
 }

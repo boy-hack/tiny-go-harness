@@ -23,7 +23,7 @@ import (
 
 const (
 	maxTurns                  = 99
-	defaultTimeout            = 120 * time.Second
+	defaultTimeout            = 600 * time.Second
 	defaultMaxConcurrentTools = 10
 )
 

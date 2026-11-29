@@ -66,13 +66,17 @@ class TinyHarnessAgent(BaseInstalledAgent):
     ) -> None:
         prompt = shlex.quote(instruction)
         endpoint = os.environ.get(_ENDPOINT_ENV, _DEFAULT_ENDPOINT)
+        workdir = getattr(getattr(environment, "task_env_config", None), "workdir", None)
+        if not workdir:
+            result = await environment.exec("pwd")
+            workdir = (result.stdout or "/").strip()
         await self.exec_as_agent(
             environment,
             command=(
                 "mkdir -p /logs/agent && "
                 f"{_CONTAINER_BINARY} --instruction {prompt} "
                 f"--base-url {shlex.quote(endpoint)} "
-                "--workdir /workspace --log /logs/agent/tiny-agent.log "
+                f"--workdir {shlex.quote(workdir)} --log /logs/agent/tiny-agent.log "
                 "2>&1 | tee /logs/agent/tiny-agent.stdout.log"
             ),
         )

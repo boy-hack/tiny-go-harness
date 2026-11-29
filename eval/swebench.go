@@ -41,6 +41,7 @@ type SWEOptions struct {
 	WorkRoot   string
 	MaxTurns   int
 	Timeout    time.Duration
+	Feedback   string
 	HTTPClient *http.Client
 	Executor   SWEExecutor
 }
@@ -371,7 +372,7 @@ func (r SWERunner) generateOne(parent context.Context, instance SWEInstance) (re
 	}
 	timeout := options.Timeout
 	if timeout <= 0 {
-		timeout = 30 * time.Minute
+		timeout = 120 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
@@ -383,13 +384,13 @@ func (r SWERunner) generateOne(parent context.Context, instance SWEInstance) (re
 	result.SetupDurationMs = time.Since(setupStarted).Milliseconds()
 	maxTurns := options.MaxTurns
 	if maxTurns <= 0 {
-		maxTurns = 50
+		maxTurns = 199
 	}
 	agent, err := harness.New(harness.Config{
 		Provider: r.NewProvider(), Tools: tools.NewRegistry(tools.Local(workDir)...),
 		WorkDir: workDir, MaxTurns: maxTurns,
 		ExtraInstructions: "Solve the supplied repository issue. Do not inspect git remotes, later commits, pull requests, or online solutions. Do not modify tests unless the issue explicitly requires it. Do not commit or revert changes. When finished, leave the working tree with the source patch.",
-	}, swePrompt(instance))
+	}, swePrompt(instance, options.Feedback))
 	if err != nil {
 		result.Error = err.Error()
 		return result, prediction
@@ -430,7 +431,7 @@ func (r SWERunner) generateOne(parent context.Context, instance SWEInstance) (re
 	return result, prediction
 }
 
-func swePrompt(instance SWEInstance) string {
+func swePrompt(instance SWEInstance, feedback string) string {
 	var prompt strings.Builder
 	prompt.WriteString("Repository: ")
 	prompt.WriteString(instance.Repo)
@@ -441,6 +442,10 @@ func swePrompt(instance SWEInstance) string {
 	if strings.TrimSpace(instance.HintsText) != "" {
 		prompt.WriteString("\n\nHints:\n")
 		prompt.WriteString(instance.HintsText)
+	}
+	if strings.TrimSpace(feedback) != "" {
+		prompt.WriteString("\n\nYour previous attempt did not pass. Fix the reported failures below.\n")
+		prompt.WriteString(feedback)
 	}
 	prompt.WriteString("\n\nInvestigate the local source, implement a minimal fix, and stop with a summary. Official tests are applied separately by SWE-bench.")
 	return prompt.String()
