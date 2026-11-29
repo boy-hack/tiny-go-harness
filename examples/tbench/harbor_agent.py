@@ -19,7 +19,7 @@ from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_DEFAULT_BINARY = _REPO_ROOT / "example" / "tbench" / "bin" / "tiny-agent"
+_DEFAULT_BINARY = _REPO_ROOT / "examples" / "tbench" / "bin" / "tiny-agent"
 _CONTAINER_BINARY = "/usr/local/bin/tiny-agent"
 
 _ENDPOINT_ENV = "TINY_HARNESS_BASE_URL"
@@ -46,7 +46,7 @@ class TinyHarnessAgent(BaseInstalledAgent):
         if not binary_path.exists():
             msg = (
                 "tiny-agent binary not found. Build it first with "
-                "`GOOS=linux GOARCH=amd64 go build -o example/tbench/bin/tiny-agent ./example/tbench`, "
+                "`GOOS=linux GOARCH=amd64 go build -o examples/tbench/bin/tiny-agent ./examples/tbench`, "
                 "or set TINY_HARNESS_BINARY=/path/to/tiny-agent, or set "
                 "TINY_HARNESS_INSTALL_COMMAND to a command that installs it inside "
                 "the Harbor environment."

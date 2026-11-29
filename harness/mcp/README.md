@@ -105,4 +105,4 @@ transport := mcp.NewHTTPTransport(serverURL, mcp.WithHTTPClient(httpClient))
 
 ## 转成 GoAI 工具
 
-`ConvertTools` 把 MCP 工具转成 `github.com/zendev-sh/goai` 的 `Tool`。执行时回调 `CallTool`，并用 `FormatContent` 生成结果文本。它不是本仓库 `internal/llm.Tool`，接入 harness 时要再做一层适配。
+`ConvertTools` 把 MCP 工具转成 `github.com/zendev-sh/goai` 的 `Tool`。执行时回调 `CallTool`，并用 `FormatContent` 生成结果文本。它不是本仓库 `tools.Tool`，接入 harness 时要再做一层适配。

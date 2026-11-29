@@ -21,7 +21,7 @@ Terminal-Bench 的每道题运行在 Linux 容器里，Harbor 负责拉起容器
 1. 交叉编译 Linux 二进制：
 
    ```sh
-   GOOS=linux GOARCH=amd64 go build -o example/tbench/bin/tiny-agent ./example/tbench
+   GOOS=linux GOARCH=amd64 go build -o examples/tbench/bin/tiny-agent ./examples/tbench
    ```
 
 2. 准备一道 Terminal-Bench 任务（`task.toml` 含 `instruction` 字段）。
@@ -42,7 +42,7 @@ Terminal-Bench 的每道题运行在 Linux 容器里，Harbor 负责拉起容器
 | `TINY_HARNESS_BASE_URL` | `http://host.docker.internal:3425/v1` | 容器内访问宿主模型端点的地址 |
 | `TINY_HARNESS_API_KEY` | `local` | API Key |
 | `TINY_HARNESS_MODEL` | `group/free` | 模型名 |
-| `TINY_HARNESS_BINARY` | `example/tbench/bin/tiny-agent` | 宿主机上的预编译二进制路径 |
+| `TINY_HARNESS_BINARY` | `examples/tbench/bin/tiny-agent` | 宿主机上的预编译二进制路径 |
 | `TINY_HARNESS_INSTALL_COMMAND` | 空 | 若提供，跳过二进制上传，直接在容器内执行该命令安装 |
 
 ## 注意

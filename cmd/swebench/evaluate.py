@@ -12,7 +12,7 @@ Requirements:
   - ``pip install swebench`` in the Python environment that runs this script.
 
 Usage:
-  python example/swebench/evaluate.py \
+  python cmd/swebench/evaluate.py \
     --predictions benchmark-results/swebench-<run>.predictions.jsonl
 """
 
@@ -47,7 +47,7 @@ def summarize(report_path: Path) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Grade SWE-bench predictions")
-    parser.add_argument("--predictions", required=True, help="*.predictions.jsonl from example/bench -suite swebench")
+    parser.add_argument("--predictions", required=True, help="*.predictions.jsonl from cmd/bench -suite swebench")
     parser.add_argument("--dataset-name", default="princeton-nlp/SWE-bench_Lite")
     parser.add_argument("--split", default="test")
     parser.add_argument("--max-workers", type=int, default=1)

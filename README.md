@@ -23,7 +23,7 @@ import (
 
 	"github.com/boy-hack/tiny-go-harness/harness"
 	"github.com/boy-hack/tiny-go-harness/llm"
-	"github.com/boy-hack/tiny-go-harness/provider"
+	"github.com/boy-hack/tiny-go-harness/llm/provider"
 	"github.com/boy-hack/tiny-go-harness/tools"
 )
 
@@ -200,27 +200,27 @@ MCP transports are available through `mcp.NewStdioTransport`, `mcp.NewHTTPTransp
 
 ## Example Command
 
-`example/claw` is a minimal example, not a full CLI. Change its endpoint, model, and task constants to try the SDK:
+`examples/claw` is a minimal example, not a full CLI. Change its endpoint, model, and task constants to try the SDK:
 
 ```sh
-go run ./example/claw
+go run ./examples/claw
 ```
 
 ## Benchmark
 
 `eval` runs outcome-based benchmarks without changing the agent loop. Every case gets a separate workspace, a new agent, and an independent validation command. The benchmark surface is split into two blocks:
 
-- **性能块（确定性开销）**：`example/perf` 用确定性 provider 测 harness 本身的开销，不依赖模型或网络。
-- **能力块（真实模型）**：`example/bench` 统一入口，按 `-suite` 跑 micro / swebench / tbench 三套能力基准，并采集真实 token、缓存命中率与恢复成本。
+- **性能块（确定性开销）**：`cmd/perf` 用确定性 provider 测 harness 本身的开销，不依赖模型或网络。
+- **能力块（真实模型）**：`cmd/bench` 统一入口，按 `-suite` 跑 micro / swebench / tbench 三套能力基准，并采集真实 token、缓存命中率与恢复成本。
 
-### 统一入口 `example/bench`
+### 统一入口 `cmd/bench`
 
 一个命令按需选择测试集：
 
 ```sh
-go run ./example/bench -suite micro
-go run ./example/bench -suite swebench -limit 1
-go run ./example/bench -suite tbench
+go run ./cmd/bench -suite micro
+go run ./cmd/bench -suite swebench -limit 1
+go run ./cmd/bench -suite tbench
 ```
 
 默认模型与端点为 `group/free` @ `http://127.0.0.1:3425/v1`，可用 `-model`、`-base-url`、`-api-key` 覆盖。`-suite micro` 是默认值，包含两道 Go-test-backed 用例（`config_edit`、`code_generation`），覆盖「改配置跑测试」和「读代码写表驱动测试」两类微能力；`-suite tbench` 只打印 Docker + Harbor 的接入步骤，不在此进程内编排容器。
@@ -240,10 +240,10 @@ The default fixtures are written in Go and validated with `go test`, so they wor
 
 ### 性能块（确定性开销）
 
-Inspired by DeepSeek Harness's benchmark design, `example/perf` measures the production Harness loop with a deterministic provider and real local tools. No model or network service is used, so it isolates harness overhead from model latency:
+Inspired by DeepSeek Harness's benchmark design, `cmd/perf` measures the production Harness loop with a deterministic provider and real local tools. No model or network service is used, so it isolates harness overhead from model latency:
 
 ```sh
-go run ./example/perf
+go run ./cmd/perf
 ```
 
 Each scenario runs in five fresh child processes with private temporary fixtures. The continuation case runs 800 real file reads through 100 model turns with a 100-turn preloaded history. The terminal case sends 1 MiB through the real bash tool. Reports retain every raw sample and calculate median, minimum, maximum, and P95 for wall time, peak process RSS, retained heap, and tool time. They also record the machine environment, workload, and timing boundaries.
@@ -252,10 +252,10 @@ These are diagnostic baselines, not universal cross-machine limits. Compare repo
 
 ### 能力块：SWE-bench 补丁生成
 
-`example/bench -suite swebench`（或独立入口 `example/swebench`）accepts official-style JSON or JSONL task data and generates an official-format predictions file while collecting per-task metrics:
+`cmd/bench -suite swebench`（或独立入口 `cmd/swebench`）accepts official-style JSON or JSONL task data and generates an official-format predictions file while collecting per-task metrics:
 
 ```sh
-go run ./example/swebench -data path/to/swe-bench-lite.json -instance sympy__sympy-20590
+go run ./cmd/swebench -data path/to/swe-bench-lite.json -instance sympy__sympy-20590
 ```
 
 Without `-data`, it downloads and caches the first 100 SWE-bench Lite rows. `-limit 1` is the default; use `-limit 0` only when intending to run the entire downloaded set. Each task clones the public repository at `base_commit`, solves only from the supplied issue and local source, and exports `git diff` to `*.predictions.jsonl` after every task.
@@ -271,38 +271,39 @@ Use a fresh run ID when evaluating a different patch because official results ar
 To automate the grading step (requires Docker and `pip install swebench`), use the wrapper:
 
 ```sh
-python example/swebench/evaluate.py --predictions benchmark-results/swebench-<run>.predictions.jsonl
+python cmd/swebench/evaluate.py --predictions benchmark-results/swebench-<run>.predictions.jsonl
 ```
 
 ### 能力块：Terminal-Bench 适配器
 
-`example/tbench` 提供 Harbor 自定义 agent 适配器，把预编译的 `tiny-agent` Linux 二进制上传进 Terminal-Bench 容器后跑 harness 循环。判分仍由官方 runner 完成：
+`examples/tbench` 提供 Harbor 自定义 agent 适配器，把预编译的 `tiny-agent` Linux 二进制上传进 Terminal-Bench 容器后跑 harness 循环。判分仍由官方 runner 完成：
 
 ```sh
-GOOS=linux GOARCH=amd64 go build -o example/tbench/bin/tiny-agent ./example/tbench
+GOOS=linux GOARCH=amd64 go build -o examples/tbench/bin/tiny-agent ./examples/tbench
 harbor run -p path/to/task.toml -m openai/gpt-5 \
   --agent-import-path bench.harbor.tiny_harness_agent:TinyHarnessAgent
 ```
 
-容器内默认经 `http://host.docker.internal:3425/v1` 访问宿主机模型端点；Linux 宿主需要 `--add-host host.docker.internal:host-gateway` 或改用宿主网关 IP。完整说明见 `example/tbench/README.md`。
+容器内默认经 `http://host.docker.internal:3425/v1` 访问宿主机模型端点；Linux 宿主需要 `--add-host host.docker.internal:host-gateway` 或改用宿主网关 IP。完整说明见 `examples/tbench/README.md`。
 
 ## Project Layout
 
 ```text
-example/claw/   Minimal executable example
-example/bench/  Executable benchmark suite and console report
-example/perf/   Fresh-process deterministic performance measurements
-example/swebench/ SWE-bench repository setup, patch generation, and metrics
-example/tbench/  Terminal-Bench Harbor adapter and containerized agent CLI
-eval/           Isolated benchmark runner and per-case metrics
+cmd/bench/      Unified benchmark CLI (micro / swebench / tbench)
+cmd/swebench/   Dedicated SWE-bench patch generation CLI
+cmd/perf/       Fresh-process deterministic performance measurements
+examples/claw/  Minimal executable example
+examples/tbench/ Terminal-Bench Harbor adapter and containerized agent CLI
+eval/           Benchmark runner, metrics, and run helpers
 harness/        Agent loop, events, history, and subagent orchestration
+harness/goal/   Goal controller, judge, and audit store
+harness/mcp/    MCP client and transports
+harness/skills/ Skill discovery and loading
 llm/            Provider interface and provider-neutral message types
-provider/       Model API implementations
+llm/provider/   Model API implementations
 tools/          Local, MCP, skill, and subagent tool adapters
 compaction/     Compaction interface and built-in algorithms
-mcp/            MCP client and transports
-skills/         Skill discovery and loading
-internal/       Private prompt assembly and benchmark CLI wiring
+internal/       Private transport and prompt assembly
 ```
 
 ## Development
@@ -310,5 +311,5 @@ internal/       Private prompt assembly and benchmark CLI wiring
 ```sh
 go test ./...
 go vet ./...
-go build ./example/claw
+go build ./examples/claw
 ```

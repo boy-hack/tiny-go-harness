@@ -3,7 +3,7 @@ package harness
 import (
 	"time"
 
-	"github.com/boy-hack/tiny-go-harness/goal"
+	"github.com/boy-hack/tiny-go-harness/harness/goal"
 	"github.com/boy-hack/tiny-go-harness/llm"
 )
 

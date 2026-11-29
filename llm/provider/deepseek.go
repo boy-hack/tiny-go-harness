@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	transport "github.com/boy-hack/tiny-go-harness/internal/llm"
+	"github.com/boy-hack/tiny-go-harness/internal/transport"
 	"github.com/boy-hack/tiny-go-harness/llm"
 )
 

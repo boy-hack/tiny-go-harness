@@ -8,3 +8,5 @@ benchmark-data/
 .venv-swebench/
 logs/
 workbuddy__glm-5.3-flash-ioa.*.json
+__pycache__/
+examples/tbench/bin/
