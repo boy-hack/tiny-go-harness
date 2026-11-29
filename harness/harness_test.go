@@ -81,6 +81,68 @@ func TestRunDoesNotDropBurstToolEvents(t *testing.T) {
 	}
 }
 
+func TestRunLimitsConcurrentTools(t *testing.T) {
+	const callCount = defaultMaxConcurrentTools + 5
+	tool := &concurrencyTool{}
+	registry := tools.NewRegistry(tool)
+	var calls []llm.ContentBlock
+	for index := 0; index < callCount; index++ {
+		calls = append(calls, llm.ContentBlock{
+			Type: llm.BlockToolUse, ID: string(rune(index + 1)), Name: "concurrency",
+			Input: json.RawMessage(`{}`),
+		})
+	}
+	model := &scripted{messages: []llm.Message{
+		{Content: calls, StopReason: llm.StopToolUse},
+		{Content: []llm.ContentBlock{{Type: llm.BlockText, Text: "done"}}, StopReason: llm.StopStop},
+	}}
+	agent, err := New(Config{Provider: model, Tools: registry, WorkDir: t.TempDir()}, "start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runErr error
+	for event := range agent.Run(context.Background()) {
+		if end, ok := event.(AgentEnd); ok {
+			runErr = end.Error
+		}
+	}
+	if runErr != nil {
+		t.Fatal(runErr)
+	}
+	if got := tool.maxActive(); got != defaultMaxConcurrentTools {
+		t.Fatalf("maximum concurrent tools = %d, want %d", got, defaultMaxConcurrentTools)
+	}
+	history := agent.History()
+	start := -1
+	for index, turn := range history {
+		if turn.Role == llm.RoleAssistant && len(turn.ToolUses()) == callCount {
+			start = index + 1
+			break
+		}
+	}
+	if start < 0 {
+		t.Fatal("assistant tool-call turn not found")
+	}
+	results := history[start : start+callCount]
+	if len(results) != callCount {
+		t.Fatalf("tool results = %d, want %d", len(results), callCount)
+	}
+	for index, turn := range results {
+		blocks := turn.ToolResults()
+		if len(blocks) != 1 || blocks[0].ToolUseID != string(rune(index+1)) {
+			t.Fatalf("result %d = %#v", index, blocks)
+		}
+	}
+}
+
+func TestNewRejectsNegativeConcurrentTools(t *testing.T) {
+	model := &scripted{}
+	_, err := New(Config{Provider: model, MaxConcurrentTools: -1}, "")
+	if err == nil {
+		t.Fatal("expected negative concurrency limit to be rejected")
+	}
+}
+
 func TestRunEmitsRetry(t *testing.T) {
 	model := &scripted{
 		messages:    []llm.Message{{Content: []llm.ContentBlock{{Type: llm.BlockText, Text: "done"}}, StopReason: llm.StopStop}},
@@ -258,6 +320,33 @@ type echoTool struct{}
 func (echoTool) Name() string { return "echo" }
 func (echoTool) Definition() tools.Tool {
 	return tools.Tool{Name: "echo", Parameters: tools.ObjectSchema(nil, nil)}
+}
+
+type concurrencyTool struct {
+	mu     sync.Mutex
+	active int
+	peak   int
+}
+
+func (t *concurrencyTool) Name() string { return "concurrency" }
+func (t *concurrencyTool) Definition() tools.Tool {
+	return tools.Tool{Name: t.Name(), Parameters: tools.ObjectSchema(nil, nil)}
+}
+func (t *concurrencyTool) Execute(context.Context, json.RawMessage) (string, error) {
+	t.mu.Lock()
+	t.active++
+	t.peak = max(t.peak, t.active)
+	t.mu.Unlock()
+	time.Sleep(20 * time.Millisecond)
+	t.mu.Lock()
+	t.active--
+	t.mu.Unlock()
+	return "ok", nil
+}
+func (t *concurrencyTool) maxActive() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.peak
 }
 func (echoTool) Execute(context.Context, json.RawMessage) (string, error) {
 	time.Sleep(10 * time.Millisecond)

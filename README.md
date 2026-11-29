@@ -87,6 +87,7 @@ Never embed a real API key in source code. Use a secret manager or an environmen
 | `Compaction` | Context compaction strategy. The default is `compaction.Window`. |
 | `ContextWindow` | Optional override. By default it comes from `Provider.ModelLimits()`. |
 | `MaxTurns` | Maximum model turns per run. Zero uses the default of 99. |
+| `MaxConcurrentTools` | Maximum simultaneous tool calls within one turn. Zero uses the default of 10. Results retain the model's tool-call order. |
 | `History` | Optional existing transcript. When set, automatic system-prompt creation is skipped. |
 
 ### Customize Instructions

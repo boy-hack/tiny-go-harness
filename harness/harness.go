@@ -21,8 +21,9 @@ import (
 )
 
 const (
-	maxTurns       = 99
-	defaultTimeout = 120 * time.Second
+	maxTurns                  = 99
+	defaultTimeout            = 120 * time.Second
+	defaultMaxConcurrentTools = 10
 )
 
 // Config defines an agent's model, environment, and execution limits.
@@ -44,7 +45,10 @@ type Config struct {
 	// ContextWindow overrides the provider's context window when positive.
 	ContextWindow int
 	MaxTurns      int
-	History       []llm.Turn
+	// MaxConcurrentTools limits simultaneous tool calls within one turn.
+	// Zero uses the default of 10.
+	MaxConcurrentTools int
+	History            []llm.Turn
 }
 
 type Turn struct {
@@ -83,6 +87,12 @@ func New(cfg Config, userPrompt string) (*Agent, error) {
 	}
 	if cfg.MaxTurns == 0 {
 		cfg.MaxTurns = maxTurns
+	}
+	if cfg.MaxConcurrentTools == 0 {
+		cfg.MaxConcurrentTools = defaultMaxConcurrentTools
+	}
+	if cfg.MaxConcurrentTools < 0 {
+		return nil, errors.New("harness max concurrent tools must be positive")
 	}
 	algo, err := compaction.Open(cfg.Compaction)
 	if err != nil {
@@ -291,24 +301,27 @@ func (a *Agent) execute(ctx context.Context, out chan<- Event, calls []tools.Too
 		return results
 	}
 	var wg sync.WaitGroup
-	var gate sync.Mutex
-	for i, call := range calls {
-		run := func() {
-			started := time.Now()
-			send(out, ToolStart{ID: call.ID, Name: call.Name, Args: string(call.Arguments)})
-			result := a.cfg.Tools.Execute(ctx, call)
-			result.Output = recoveryHint(call.Name, result.Output)
-			send(out, ToolEnd{ID: call.ID, Name: call.Name, Output: result.Output, IsError: result.IsError, Duration: time.Since(started).Milliseconds()})
-			gate.Lock()
-			results[i] = toolResult(call.ID, result.Output, result.IsError)
-			gate.Unlock()
-		}
+	workers := min(a.cfg.MaxConcurrentTools, len(calls))
+	jobs := make(chan int)
+	for range workers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			run()
+			for index := range jobs {
+				call := calls[index]
+				started := time.Now()
+				send(out, ToolStart{ID: call.ID, Name: call.Name, Args: string(call.Arguments)})
+				result := a.cfg.Tools.Execute(ctx, call)
+				result.Output = recoveryHint(call.Name, result.Output)
+				send(out, ToolEnd{ID: call.ID, Name: call.Name, Output: result.Output, IsError: result.IsError, Duration: time.Since(started).Milliseconds()})
+				results[index] = toolResult(call.ID, result.Output, result.IsError)
+			}
 		}()
 	}
+	for index := range calls {
+		jobs <- index
+	}
+	close(jobs)
 	wg.Wait()
 	return results
 }
