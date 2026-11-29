@@ -52,6 +52,33 @@ func TestRunParallelToolsHistoryAndSteering(t *testing.T) {
 	}
 }
 
+func TestRunSteeringWithoutTools(t *testing.T) {
+	model := &scripted{messages: []llm.Message{
+		{Content: []llm.ContentBlock{{Type: llm.BlockText, Text: "first"}}, StopReason: llm.StopStop},
+		{Content: []llm.ContentBlock{{Type: llm.BlockText, Text: "after steer"}}, StopReason: llm.StopStop},
+	}}
+	agent, err := New(Config{Provider: model, Tools: tools.NewRegistry(), WorkDir: t.TempDir()}, "start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent.Steer("change course")
+	for range agent.Run(context.Background()) {
+	}
+	history := agent.History()
+	if history[len(history)-1].Text() != "after steer" {
+		t.Fatalf("history = %#v", history)
+	}
+	sawSteer := false
+	for _, turn := range history {
+		if turn.Role == llm.RoleUser && strings.Contains(turn.Text(), "change course") {
+			sawSteer = true
+		}
+	}
+	if !sawSteer || len(model.requests) != 2 {
+		t.Fatalf("steer = %v requests = %d history = %#v", sawSteer, len(model.requests), history)
+	}
+}
+
 func TestRunDoesNotDropBurstToolEvents(t *testing.T) {
 	var calls []llm.ContentBlock
 	registry := tools.NewRegistry()

@@ -1,3 +1,6 @@
+// Command bench is the unified benchmark entry point. It dispatches to three
+// suites through -suite: micro (Go-test-backed tasks), swebench (patch
+// generation), and tbench (Terminal-Bench guidance, which requires Docker).
 package main
 
 import (
@@ -5,89 +8,62 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
-	"time"
 
-	"github.com/boy-hack/tiny-go-harness/eval"
-	"github.com/boy-hack/tiny-go-harness/llm"
-	"github.com/boy-hack/tiny-go-harness/llm/provider"
-)
-
-const (
-	localBaseURL = "http://127.0.0.1:3425/v1"
-	localAPIKey  = "local"
-	localModel   = "workbuddy/glm-5.3-flash-ioa"
+	"github.com/boy-hack/tiny-go-harness/internal/benchrun"
 )
 
 func main() {
-	output := flag.String("output", "", "JSON 报告路径，默认 benchmark-results/<时间>.json")
+	suite := flag.String("suite", "micro", "测试集: micro|swebench|tbench")
+	model := flag.String("model", benchrun.DefaultModel, "模型名（OpenAI 兼容端点）")
+	baseURL := flag.String("base-url", benchrun.DefaultBaseURL, "OpenAI 兼容端点，需包含 /v1")
+	apiKey := flag.String("api-key", benchrun.DefaultAPIKey, "API Key")
+
+	// micro flags
+	output := flag.String("output", "", "micro JSON 报告路径，默认 benchmark-results/<时间>.json")
 	keep := flag.Bool("keep", true, "保留每道题的独立工作区")
+
+	// swebench flags
+	data := flag.String("data", "", "本地 SWE-bench JSON/JSONL；为空时下载 Lite 前 100 题并缓存")
+	datasetURL := flag.String("dataset-url", "", "Hugging Face datasets-server JSON rows URL")
+	instance := flag.String("instance", "", "只运行指定 instance_id")
+	limit := flag.Int("limit", 1, "swebench 最多运行多少题；0 表示全部")
+	maxTurns := flag.Int("max-turns", 0, "swebench 每题最大轮数；0 使用默认 50")
+	timeout := flag.Int("timeout", 0, "swebench 每题超时秒数；0 使用默认 1800")
+
 	flag.Parse()
-	runner := eval.Runner{
-		Model: localModel,
-		NewProvider: func() llm.Provider {
-			return provider.NewOpenAIProvider(localBaseURL, localAPIKey, localModel)
-		},
-		WorkRoot:    "benchmark-workspaces",
-		KeepWorkDir: *keep,
-		OnStart: func(testCase eval.TestCase) {
-			fmt.Printf("\n>>> 开始 [%s] %s\n", testCase.ID, testCase.Name)
-		},
-		OnResult: printResult,
+
+	ctx := context.Background()
+	var err error
+	switch *suite {
+	case "micro":
+		err = benchrun.RunMicro(ctx, benchrun.MicroOptions{
+			Model:   *model,
+			BaseURL: *baseURL,
+			APIKey:  *apiKey,
+			Output:  *output,
+			Keep:    *keep,
+		})
+	case "swebench":
+		err = benchrun.RunSwebench(ctx, benchrun.SwebenchOptions{
+			Model:      *model,
+			BaseURL:    *baseURL,
+			APIKey:     *apiKey,
+			Data:       *data,
+			DatasetURL: *datasetURL,
+			Instance:   *instance,
+			Limit:      *limit,
+			MaxTurns:   *maxTurns,
+			Timeout:    *timeout,
+		})
+	case "tbench":
+		benchrun.PrintTbenchHelp()
+		return
+	default:
+		fmt.Fprintf(os.Stderr, "未知测试集 %q：可选 micro|swebench|tbench\n", *suite)
+		os.Exit(2)
 	}
-	fmt.Printf("开始 Benchmark | 模型: %s | 用例: %d\n", localModel, len(eval.DefaultSuite()))
-	report := runner.RunSuite(context.Background(), eval.DefaultSuite())
-	fmt.Println("\n================ Benchmark 汇总 ================")
-	fmt.Printf("通过: %d/%d | 成功率: %.1f%% | 总耗时: %.2fs\n",
-		report.Passed, report.Total, report.PassRate*100, float64(report.DurationMs)/1000)
-	fmt.Printf("Token: %d (输入 %d + 输出 %d + 缓存读 %d + 缓存写 %d)\n",
-		report.Usage.Total, report.Usage.Input, report.Usage.Output, report.Usage.CacheRead, report.Usage.CacheWrite)
-	fmt.Printf("轮数: %d | 工具: %d 次，失败 %d 次 | 模型重试: %d | 压缩: %d\n",
-		report.Turns, report.ToolCalls, report.ToolFailures, report.LLMRetries, report.Compactions)
-	path := *output
-	if path == "" {
-		path = filepath.Join("benchmark-results", time.Now().Format("20060102-150405")+".json")
-	}
-	if err := eval.WriteReport(path, report); err != nil {
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
-	}
-	fmt.Printf("JSON 报告: %s\n", path)
-	if report.Failed > 0 {
-		os.Exit(1)
-	}
-}
-
-func printResult(result eval.TestResult) {
-	status := "通过"
-	if !result.Passed {
-		status = "失败"
-	}
-	fmt.Printf("\n[%s] %s | %s\n", result.TestCaseID, status, result.Name)
-	fmt.Printf("耗时: %.2fs (Agent %.2fs，验收 %.2fs) | 轮数: %d\n",
-		float64(result.DurationMs)/1000, float64(result.AgentDurationMs)/1000,
-		float64(result.ValidationMs)/1000, result.Turns)
-	fmt.Printf("Token: %d (输入 %d，输出 %d，缓存读 %d，缓存写 %d，推理 %d)\n",
-		result.Usage.Total, result.Usage.Input, result.Usage.Output,
-		result.Usage.CacheRead, result.Usage.CacheWrite, result.Usage.Reasoning)
-	fmt.Printf("工具: %d 次，失败 %d 次，累计 %.2fs | 模型重试: %d | 压缩: %d\n",
-		result.ToolCalls, result.ToolFailures, float64(result.ToolDurationMs)/1000,
-		result.LLMRetries, result.Compactions)
-	for _, tool := range result.Tools {
-		fmt.Printf("  - %s: %d 次，失败 %d 次，%.2fs\n",
-			tool.Name, tool.Calls, tool.Failures, float64(tool.DurationMs)/1000)
-	}
-	if result.ToolFailures > 0 {
-		fmt.Printf("恢复成本: %d 轮，%d Token，%.2fs\n", result.Recovery.Turns,
-			result.Recovery.Tokens, float64(result.Recovery.DurationMs)/1000)
-	}
-	if result.WorkDir != "" {
-		fmt.Printf("工作区: %s\n", result.WorkDir)
-	}
-	if result.Error != "" {
-		fmt.Printf("阶段: %s | 错误: %s\n", result.Stage, result.Error)
-	}
-	if result.ValidationOutput != "" {
-		fmt.Printf("验收输出:\n%s\n", result.ValidationOutput)
 	}
 }

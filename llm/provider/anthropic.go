@@ -318,12 +318,20 @@ func (anthropicCodec) parseComplete(body []byte) (llm.Message, error) {
 		}
 	}
 	msg.Usage = llm.Usage{
-		Input:      int(decoded.Usage.InputTokens),
+		Input:      uncachedInput(int(decoded.Usage.InputTokens), int(decoded.Usage.CacheReadInputTokens), int(decoded.Usage.CacheCreationInputTokens)),
 		Output:     int(decoded.Usage.OutputTokens),
 		CacheRead:  int(decoded.Usage.CacheReadInputTokens),
 		CacheWrite: int(decoded.Usage.CacheCreationInputTokens),
 	}
 	return msg, nil
+}
+
+func uncachedInput(input, cacheRead, cacheWrite int) int {
+	input -= cacheRead + cacheWrite
+	if input < 0 {
+		return 0
+	}
+	return input
 }
 
 func mapAnthropicStop(reason string) llm.StopReason {
@@ -447,6 +455,7 @@ func (anthropicCodec) parseStream(r io.Reader, yield func(llm.Event) error) (llm
 	if err != nil {
 		return llm.Message{}, err
 	}
+	usage.Input = uncachedInput(usage.Input, usage.CacheRead, usage.CacheWrite)
 	msg := llm.Message{RawStopReason: stop, StopReason: mapAnthropicStop(stop), Usage: usage}
 	for _, index := range order {
 		block := blocks[index]

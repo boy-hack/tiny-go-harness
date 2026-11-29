@@ -3,6 +3,7 @@ package harness
 import (
 	"time"
 
+	"github.com/boy-hack/tiny-go-harness/goal"
 	"github.com/boy-hack/tiny-go-harness/llm"
 )
 
@@ -93,3 +94,55 @@ type CompactEnd struct {
 }
 
 func (CompactEnd) event() {}
+
+// GoalUpdate reports the objective status at the start of a goal-driven run.
+type GoalUpdate struct {
+	Status   goal.Status
+	Snapshot string
+}
+
+func (GoalUpdate) event() {}
+
+// GoalContinuation reports that the verifier did not accept the candidate
+// answer and the harness will continue with Feedback.
+type GoalContinuation struct {
+	Status   goal.Status
+	Feedback string
+	Failure  string
+	Snapshot string
+}
+
+func (GoalContinuation) event() {}
+
+// GoalCompleted reports that the verifier accepted the answer.
+type GoalCompleted struct {
+	Evidence string
+	Snapshot string
+}
+
+func (GoalCompleted) event() {}
+
+// GoalPaused reports that the run stopped because the objective was paused.
+type GoalPaused struct {
+	Reason   string
+	Snapshot string
+}
+
+func (GoalPaused) event() {}
+
+// GoalBlocked reports that the run stopped after repeated identical failures.
+type GoalBlocked struct {
+	Failure  string
+	Snapshot string
+}
+
+func (GoalBlocked) event() {}
+
+// GoalBudgetExhausted reports that the objective token budget was spent.
+type GoalBudgetExhausted struct {
+	Budget   int64
+	Used     int64
+	Snapshot string
+}
+
+func (GoalBudgetExhausted) event() {}

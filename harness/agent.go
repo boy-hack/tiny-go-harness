@@ -35,6 +35,7 @@ func (a *Agent) runAgentTool(ctx context.Context, mode, roleName, task string) (
 	childCfg.Tools = filterTools(parent.Tools, role.Tools)
 	childCfg.Servers = nil
 	childCfg.Skills = nil
+	childCfg.Goal = nil
 	childCfg.Role = roleName
 	childCfg.MaxTurns = maxAgentTurns
 	child, err := New(childCfg, task)

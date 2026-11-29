@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/boy-hack/tiny-go-harness/goal"
 	"github.com/boy-hack/tiny-go-harness/harness/mcp"
 	"github.com/boy-hack/tiny-go-harness/harness/skills"
 	"github.com/boy-hack/tiny-go-harness/internal/prompts"
@@ -49,6 +50,10 @@ type Config struct {
 	// Zero uses the default of 10.
 	MaxConcurrentTools int
 	History            []llm.Turn
+	// Goal enables goal-driven execution. The controller owns the objective
+	// state machine; GoalTokenBudget seeds a new objective (0 = unlimited).
+	Goal            *goal.Controller
+	GoalTokenBudget int64
 }
 
 type Turn struct {
@@ -172,6 +177,23 @@ func (a *Agent) FollowUp(text string) {
 	a.queue(&a.follow, text)
 }
 
+// PauseGoal marks the active objective paused. It takes effect at the next
+// turn boundary and is only reachable through this explicit call.
+func (a *Agent) PauseGoal(reason string) error {
+	if a.cfg.Goal == nil {
+		return errors.New("harness goal is not enabled")
+	}
+	return a.cfg.Goal.Pause(context.Background(), reason)
+}
+
+// ResumeGoal resumes a paused objective.
+func (a *Agent) ResumeGoal() error {
+	if a.cfg.Goal == nil {
+		return errors.New("harness goal is not enabled")
+	}
+	return a.cfg.Goal.Resume(context.Background())
+}
+
 // Run executes the model/tool loop. Consume events until the channel closes.
 func (a *Agent) Run(ctx context.Context) <-chan Event {
 	a.mu.Lock()
@@ -193,7 +215,45 @@ func (a *Agent) run(ctx context.Context, out chan<- Event) {
 	recovered := false
 	var final llm.Message
 
+	if a.cfg.Goal != nil {
+		objective, prepareErr := a.cfg.Goal.Prepare(ctx, a.userPrompt, a.cfg.GoalTokenBudget)
+		if prepareErr != nil {
+			send(out, AgentEnd{Messages: a.History(), Cost: a.Stats(), Error: prepareErr})
+			return
+		}
+		send(out, GoalUpdate{Status: objective.Status, Snapshot: a.cfg.Goal.Snapshot()})
+		switch objective.Status {
+		case goal.StatusComplete:
+			send(out, GoalCompleted{Snapshot: a.cfg.Goal.Snapshot()})
+			send(out, FinalResponse{})
+			send(out, AgentEnd{Messages: a.History(), Cost: a.Stats()})
+			return
+		case goal.StatusBlocked:
+			send(out, GoalBlocked{Failure: objective.LastFailure, Snapshot: a.cfg.Goal.Snapshot()})
+			send(out, FinalResponse{})
+			send(out, AgentEnd{Messages: a.History(), Cost: a.Stats()})
+			return
+		case goal.StatusPaused:
+			send(out, GoalPaused{Reason: objective.PauseReason, Snapshot: a.cfg.Goal.Snapshot()})
+			send(out, FinalResponse{})
+			send(out, AgentEnd{Messages: a.History(), Cost: a.Stats()})
+			return
+		}
+	}
+
+loop:
 	for turn := 1; turn <= a.cfg.MaxTurns; turn++ {
+		if a.cfg.Goal != nil {
+			if a.cfg.Goal.OverBudget() {
+				send(out, GoalBudgetExhausted{Budget: a.cfg.Goal.Budget(), Used: a.cfg.Goal.TokensUsed(), Snapshot: a.cfg.Goal.Snapshot()})
+				err = goal.ErrBudgetExhausted
+				break loop
+			}
+			if a.cfg.Goal.Status() == goal.StatusPaused {
+				send(out, GoalPaused{Reason: a.cfg.Goal.PauseReason(), Snapshot: a.cfg.Goal.Snapshot()})
+				break loop
+			}
+		}
 		send(out, TurnStart{Index: turn})
 		a.prepare(ctx, out)
 		msg, streamErr := a.stream(ctx, out)
@@ -217,7 +277,19 @@ func (a *Agent) run(ctx context.Context, out chan<- Event) {
 		if len(calls) == 0 {
 			final = msg
 			send(out, TurnEnd{Message: msg})
-			if !a.drain(false) {
+			if a.cfg.Goal != nil {
+				var terminal bool
+				terminal, err = a.finishGoal(ctx, out, turn, msg)
+				if terminal {
+					break
+				}
+				if turn == a.cfg.MaxTurns {
+					err = fmt.Errorf("goal not achieved within %d turns", a.cfg.MaxTurns)
+					break
+				}
+				continue
+			}
+			if !a.drain(true) && !a.drain(false) {
 				break
 			}
 			continue
@@ -244,7 +316,7 @@ func (a *Agent) stream(ctx context.Context, out chan<- Event) (llm.Message, erro
 	defer cancel()
 	a.mu.Lock()
 	req := llm.Request{
-		Messages: append([]llm.Turn(nil), a.history...),
+		Messages: a.requestMessages(),
 		Tools:    a.cfg.Tools.GetAvailableTools(),
 		Thinking: a.cfg.Thinking, ReasoningEffort: a.cfg.ReasoningEffort,
 	}
@@ -283,6 +355,75 @@ func (a *Agent) recordModel(msg llm.Message) {
 	a.usage.CacheWrite += msg.Usage.CacheWrite
 	a.usage.Reasoning += msg.Usage.Reasoning
 	a.mu.Unlock()
+	if a.cfg.Goal != nil {
+		if total := usageTotal(msg.Usage); total > 0 {
+			_ = a.cfg.Goal.RecordTokens(context.Background(), total)
+		}
+	}
+}
+
+// requestMessages returns the transcript for one model call. When a goal is
+// enabled, a fresh snapshot is injected after the system prompt so compaction
+// cannot drop the objective. Callers must hold a.mu.
+func (a *Agent) requestMessages() []llm.Turn {
+	messages := append([]llm.Turn(nil), a.history...)
+	if a.cfg.Goal == nil {
+		return messages
+	}
+	snapshot := a.cfg.Goal.Snapshot()
+	if snapshot == "" {
+		return messages
+	}
+	goalTurn := textTurn(llm.RoleSystem, snapshot)
+	if len(messages) > 0 && messages[0].Role == llm.RoleSystem {
+		return append(messages[:1], append([]llm.Turn{goalTurn}, messages[1:]...)...)
+	}
+	return append([]llm.Turn{goalTurn}, messages...)
+}
+
+// finishGoal evaluates a candidate final answer against the goal. It returns
+// true when the run should terminate, and an error for blocked or budget
+// exhaustion.
+func (a *Agent) finishGoal(ctx context.Context, out chan<- Event, turn int, msg llm.Message) (bool, error) {
+	history := a.History()
+	decision, err := a.cfg.Goal.EvaluateTurn(ctx, goal.Context{
+		FinalText: msg.Text(),
+		History:   history,
+		WorkDir:   a.cfg.WorkDir,
+		Turns:     turn,
+		ToolsUsed: countToolUses(history),
+	})
+	if err != nil {
+		return true, err
+	}
+	snapshot := a.cfg.Goal.Snapshot()
+	switch decision.Action {
+	case goal.ActionContinue:
+		send(out, GoalContinuation{
+			Status:   goal.StatusActive,
+			Feedback: decision.Feedback,
+			Failure:  decision.FailureKey,
+			Snapshot: snapshot,
+		})
+		if strings.TrimSpace(decision.Feedback) != "" {
+			a.append(textTurn(llm.RoleUser, decision.Feedback))
+		}
+		return false, nil
+	case goal.ActionComplete:
+		send(out, GoalCompleted{Evidence: decision.Evidence, Snapshot: snapshot})
+		return true, nil
+	case goal.ActionPause:
+		send(out, GoalPaused{Reason: a.cfg.Goal.PauseReason(), Snapshot: snapshot})
+		return true, nil
+	case goal.ActionBlocked:
+		send(out, GoalBlocked{Failure: decision.FailureKey, Snapshot: snapshot})
+		return true, goal.ErrBlocked
+	case goal.ActionBudgetExhausted:
+		send(out, GoalBudgetExhausted{Budget: a.cfg.Goal.Budget(), Used: a.cfg.Goal.TokensUsed(), Snapshot: snapshot})
+		return true, goal.ErrBudgetExhausted
+	default:
+		return true, fmt.Errorf("goal: unknown decision action %q", decision.Action)
+	}
 }
 
 // Stats returns accumulated model tokens, call count, and model time.
@@ -424,6 +565,18 @@ func firstText(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func countToolUses(turns []llm.Turn) int {
+	total := 0
+	for _, turn := range turns {
+		total += len(turn.ToolUses())
+	}
+	return total
+}
+
+func usageTotal(usage llm.Usage) int64 {
+	return int64(usage.Input + usage.Output + usage.CacheRead + usage.CacheWrite + usage.Reasoning)
 }
 
 func send(out chan<- Event, event Event) {

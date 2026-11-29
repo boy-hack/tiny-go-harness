@@ -255,11 +255,12 @@ func completionsTools(tools []tools.Tool) []any {
 }
 
 type oaiUsage struct {
-	PromptTokens         transport.FlexInt `json:"prompt_tokens"`
-	CompletionTokens     transport.FlexInt `json:"completion_tokens"`
-	CachedTokens         transport.FlexInt `json:"cached_tokens"`
-	PromptCacheHitTokens transport.FlexInt `json:"prompt_cache_hit_tokens"`
-	PromptTokensDetails  struct {
+	PromptTokens          transport.FlexInt `json:"prompt_tokens"`
+	CompletionTokens      transport.FlexInt `json:"completion_tokens"`
+	CachedTokens          transport.FlexInt `json:"cached_tokens"`
+	PromptCacheHitTokens  transport.FlexInt `json:"prompt_cache_hit_tokens"`
+	PromptCacheMissTokens transport.FlexInt `json:"prompt_cache_miss_tokens"`
+	PromptTokensDetails   struct {
 		CachedTokens     transport.FlexInt `json:"cached_tokens"`
 		CacheWriteTokens transport.FlexInt `json:"cache_write_tokens"`
 	} `json:"prompt_tokens_details"`
@@ -277,6 +278,9 @@ func (u oaiUsage) usage() llm.Usage {
 		cached = int(u.PromptCacheHitTokens)
 	}
 	written := int(u.PromptTokensDetails.CacheWriteTokens)
+	if written == 0 {
+		written = int(u.PromptCacheMissTokens)
+	}
 	prompt := int(u.PromptTokens)
 	if cached < 0 {
 		cached = 0

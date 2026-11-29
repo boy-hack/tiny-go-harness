@@ -46,12 +46,14 @@ type TestCase struct {
 
 // Usage contains the token counts returned by the provider.
 type Usage struct {
-	Input      int `json:"input"`
-	Output     int `json:"output"`
-	CacheRead  int `json:"cache_read"`
-	CacheWrite int `json:"cache_write"`
-	Reasoning  int `json:"reasoning"`
-	Total      int `json:"total"`
+	Input            int     `json:"input"`
+	Output           int     `json:"output"`
+	CacheRead        int     `json:"cache_read"`
+	CacheWrite       int     `json:"cache_write"`
+	Reasoning        int     `json:"reasoning"`
+	Total            int     `json:"total"`
+	CacheHitRate     float64 `json:"cache_hit_rate"`
+	CacheServedRatio float64 `json:"cache_served_ratio"`
 }
 
 // ToolMetric records both invocation count and execution time for one tool.
@@ -219,7 +221,7 @@ import (
 	"testing"
 )
 
-func TestMultiply(t *testing.T) {
+func TestContractMultiply(t *testing.T) {
 	if got := Multiply(6, 7); got != 42 {
 		t.Fatalf("Multiply(6, 7) = %d", got)
 	}
@@ -530,11 +532,14 @@ func failedCommand(name, output string) bool {
 }
 
 func newUsage(usage llm.Usage) Usage {
-	return Usage{
+	out := Usage{
 		Input: usage.Input, Output: usage.Output, CacheRead: usage.CacheRead,
 		CacheWrite: usage.CacheWrite, Reasoning: usage.Reasoning,
 		Total: usage.Input + usage.Output + usage.CacheRead + usage.CacheWrite,
 	}
+	out.CacheHitRate = cacheHitRate(out.CacheRead, out.CacheWrite)
+	out.CacheServedRatio = cacheServedRatio(out.Input, out.CacheRead)
+	return out
 }
 
 func addUsage(total, value Usage) Usage {
@@ -544,5 +549,21 @@ func addUsage(total, value Usage) Usage {
 	total.CacheWrite += value.CacheWrite
 	total.Reasoning += value.Reasoning
 	total.Total += value.Total
+	total.CacheHitRate = cacheHitRate(total.CacheRead, total.CacheWrite)
+	total.CacheServedRatio = cacheServedRatio(total.Input, total.CacheRead)
 	return total
+}
+
+func cacheHitRate(cacheRead, cacheWrite int) float64 {
+	if cacheRead+cacheWrite <= 0 {
+		return 0
+	}
+	return float64(cacheRead) / float64(cacheRead+cacheWrite)
+}
+
+func cacheServedRatio(input, cacheRead int) float64 {
+	if input+cacheRead <= 0 {
+		return 0
+	}
+	return float64(cacheRead) / float64(input+cacheRead)
 }
