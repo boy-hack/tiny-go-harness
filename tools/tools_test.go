@@ -1,0 +1,162 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestResolvePathStaysInWorkspace(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolvePath(root, "a.txt")
+	if err != nil || !strings.HasSuffix(got, "a.txt") {
+		t.Fatalf("path = %s err = %v", got, err)
+	}
+	if _, err := resolvePath(root, filepath.Join("..", filepath.Base(outside))); err == nil {
+		t.Fatal("parent path was allowed")
+	}
+	if _, err := resolvePath(root, outside); err == nil {
+		t.Fatal("outside absolute path was allowed")
+	}
+}
+
+func TestLimitTextKeepsRuneBoundary(t *testing.T) {
+	got := limitText("你好世界", 8, false)
+	if !strings.Contains(got, "[truncated]") {
+		t.Fatalf("head = %q", got)
+	}
+	tail := limitText("你好世界", 8, true)
+	if !strings.HasPrefix(tail, "\n\n[truncated]") {
+		t.Fatalf("tail = %q", tail)
+	}
+}
+
+func TestRegistryKeepsRegistrationOrder(t *testing.T) {
+	registry := NewRegistry()
+	registry.Register(stubTool("write_file"))
+	registry.Register(stubTool("read_file"))
+	registry.Register(stubTool("write_file"))
+	named := registry.GetAvailableTools()
+	if len(named) != 2 || named[0].Name != "write_file" || named[1].Name != "read_file" {
+		t.Fatalf("tools = %#v", named)
+	}
+}
+
+func TestLocalToolsUseEnglishDefinitionsAndResults(t *testing.T) {
+	root := t.TempDir()
+	local := []BaseTool{
+		NewReadFileTool(root), NewWriteFileTool(root), NewEditFileTool(root),
+		NewBashTool(root), NewGrepTool(root), NewGlobTool(root), NewLsTool(root),
+	}
+	for _, tool := range local {
+		definition := tool.Definition()
+		if hasHan(definition.Description) {
+			t.Fatalf("%s description = %q", definition.Name, definition.Description)
+		}
+		for name, property := range definition.Parameters.Properties {
+			if hasHan(property.Description) {
+				t.Fatalf("%s.%s description = %q", definition.Name, name, property.Description)
+			}
+		}
+		result := NewRegistry()
+		result.Register(tool)
+		output := result.Execute(context.Background(), ToolCall{Name: definition.Name, Arguments: []byte(`{}`)})
+		if hasHan(output.Output) {
+			t.Fatalf("%s result = %q", definition.Name, output.Output)
+		}
+	}
+}
+
+func TestEditRejectsEmptyOldText(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "a.txt")
+	if err := os.WriteFile(path, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tool := NewEditFileTool(root)
+	_, err := tool.Execute(context.Background(), []byte(`{"path":"a.txt","old_text":"","new_text":"oops"}`))
+	if err == nil || !strings.Contains(err.Error(), "old_text must not be empty") {
+		t.Fatalf("error = %v", err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil || string(content) != "hello" {
+		t.Fatalf("content = %q, error = %v", content, err)
+	}
+}
+
+func TestReadFileAllAndInvalidOffset(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("one\ntwo\nthree"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tool := NewReadFileTool(root)
+	all, err := tool.Execute(context.Background(), []byte(`{"path":"a.txt","offset":-1}`))
+	if err != nil || all != "one\ntwo\nthree" {
+		t.Fatalf("all = %q, error = %v", all, err)
+	}
+	if _, err := tool.Execute(context.Background(), []byte(`{"path":"a.txt","offset":-2}`)); err == nil {
+		t.Fatal("negative offset was accepted")
+	}
+}
+
+func TestGlobUsesSearchRootAndAllowsDoubleDotsInNames(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "sub", "a..go"), []byte("package sub"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	output, err := NewGlobTool(root).Execute(context.Background(), []byte(`{"path":"sub","pattern":"*.go"}`))
+	if err != nil || strings.TrimSpace(output) != "sub/a..go" {
+		t.Fatalf("output = %q, error = %v", output, err)
+	}
+}
+
+func TestWriteFileIsAtomicAndPreservesPermissions(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "a.txt")
+	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	output, err := NewWriteFileTool(root).Execute(context.Background(), []byte(`{"path":"a.txt","content":"new"}`))
+	if err != nil || !strings.Contains(output, "Successfully wrote") {
+		t.Fatalf("output = %q, error = %v", output, err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil || string(content) != "new" {
+		t.Fatalf("content = %q, error = %v", content, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v, error = %v", info.Mode(), err)
+	}
+}
+
+func hasHan(text string) bool {
+	for _, r := range text {
+		if r >= '\u4e00' && r <= '\u9fff' {
+			return true
+		}
+	}
+	return false
+}
+
+type stubTool string
+
+func (s stubTool) Name() string     { return string(s) }
+func (s stubTool) Definition() Tool { return Tool{Name: string(s)} }
+func (s stubTool) Execute(context.Context, json.RawMessage) (string, error) {
+	return "", nil
+}

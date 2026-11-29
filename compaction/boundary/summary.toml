@@ -1,0 +1,5 @@
+system = '''
+Summarize the conversation so it can continue in a fresh context window.
+Preserve the current task, file paths, commands, errors, and decisions.
+Do not call tools. Output only the summary.
+'''
