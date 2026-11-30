@@ -37,10 +37,10 @@ func (n *algorithm) Apply(ctx context.Context, req compaction.Request) (compacti
 	notifyStart := func() {
 		if !started && req.OnStart != nil {
 			started = true
-			req.OnStart(compaction.Tokens(req.History))
+			req.OnStart(req.EffectiveTokens(req.History))
 		}
 	}
-	tokens := compaction.Tokens(history)
+	tokens := req.EffectiveTokens(history)
 	if tokens > microAt {
 		if clearStaleResults(history) {
 			notifyStart()

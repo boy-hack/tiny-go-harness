@@ -35,16 +35,18 @@ func (algorithm) Apply(ctx context.Context, req compaction.Request) (compaction.
 	notifyStart := func() {
 		if !started && req.OnStart != nil {
 			started = true
-			req.OnStart(compaction.Tokens(req.History))
+			req.OnStart(req.EffectiveTokens(req.History))
 		}
 	}
-	if compaction.Tokens(history) >= elideAt {
+	tokens := req.EffectiveTokens(history)
+	if tokens >= elideAt {
 		if n := elideOld(history, elideAt); n > 0 {
 			notifyStart()
 			changed = true
+			tokens = compaction.Tokens(history)
 		}
 	}
-	if !req.Overflow && compaction.Tokens(history) < summarizeAt {
+	if !req.Overflow && tokens < summarizeAt {
 		return compaction.Result{History: history, Changed: changed}, nil
 	}
 	span, recent := splitRecent(history)
@@ -68,7 +70,7 @@ func (algorithm) Apply(ctx context.Context, req compaction.Request) (compaction.
 	}
 	summary := summaryMark + "\n" + strings.TrimSpace(text)
 	head := keptHead(history)
-	out := append(append([]llm.Turn{}, head...), compaction.TextTurn(llm.RoleSystem, summary))
+	out := append(append([]llm.Turn{}, head...), compaction.TextTurn(llm.RoleUser, summary))
 	out = append(out, recent...)
 	return compaction.Result{History: out, Summary: summary, Changed: true}, nil
 }
@@ -165,9 +167,6 @@ func keptHead(turns []llm.Turn) []llm.Turn {
 			break
 		}
 		head = append(head, turn)
-	}
-	if len(head) == 0 && len(turns) > 0 {
-		head = []llm.Turn{turns[0]}
 	}
 	return head
 }

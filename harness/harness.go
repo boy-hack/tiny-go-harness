@@ -74,6 +74,7 @@ type Agent struct {
 	compact    compaction.Algorithm
 	mu         sync.Mutex
 	usage      llm.Usage
+	lastPrompt int
 	steer      []llm.Turn
 	follow     []llm.Turn
 	history    []llm.Turn
@@ -366,6 +367,9 @@ func (a *Agent) recordModel(msg llm.Message) {
 	a.usage.CacheRead += msg.Usage.CacheRead
 	a.usage.CacheWrite += msg.Usage.CacheWrite
 	a.usage.Reasoning += msg.Usage.Reasoning
+	if prompt := msg.Usage.Input + msg.Usage.CacheRead + msg.Usage.CacheWrite; prompt > 0 {
+		a.lastPrompt = prompt
+	}
 	a.mu.Unlock()
 	if a.cfg.Goal != nil {
 		if total := usageTotal(msg.Usage); total > 0 {
@@ -482,10 +486,11 @@ func (a *Agent) compactHistory(ctx context.Context, out chan<- Event, overflow b
 	a.mu.Lock()
 	history := append([]llm.Turn(nil), a.history...)
 	window := a.cfg.ContextWindow
+	lastPrompt := a.lastPrompt
 	a.mu.Unlock()
 	started := false
 	result, err := a.compact.Apply(context.WithValue(ctx, retryEventsKey{}, out), compaction.Request{
-		History: history, Window: window, Overflow: overflow, Summarize: a.summarize,
+		History: history, Window: window, Overflow: overflow, LastPromptTokens: lastPrompt, Summarize: a.summarize,
 		OnStart: func(tokens int) {
 			if !started {
 				started = true
@@ -498,6 +503,7 @@ func (a *Agent) compactHistory(ctx context.Context, out chan<- Event, overflow b
 	}
 	a.mu.Lock()
 	a.history = result.History
+	a.lastPrompt = 0
 	a.mu.Unlock()
 	if !started {
 		send(ctx, out, CompactStart{Tokens: compaction.Tokens(history)})

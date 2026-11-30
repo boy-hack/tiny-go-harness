@@ -17,11 +17,12 @@ import (
 const openAIBaseURL = "https://api.openai.com/v1"
 
 type OpenAI struct {
-	BaseURL    string
-	APIKey     string
-	Model      string
-	HTTP       *http.Client
-	MaxRetries int
+	BaseURL         string
+	APIKey          string
+	Model           string
+	HTTP            *http.Client
+	MaxRetries      int
+	ReplayReasoning bool
 }
 
 func NewOpenAIProvider(baseURL, apiKey, model string) OpenAI {
@@ -60,14 +61,21 @@ func (p OpenAI) settings() transport.Settings {
 
 func (p OpenAI) Complete(ctx context.Context, req llm.Request) (llm.Message, error) {
 	cfg := p.settings()
-	body, err := chatBody(cfg, req, false, chatAssistant, applyOpenAIThinking)
+	body, err := chatBody(cfg, req, false, p.assistantEncoder(), applyOpenAIThinking)
 	return chatComplete(ctx, cfg, req, body, err)
 }
 
 func (p OpenAI) Stream(ctx context.Context, req llm.Request) iter.Seq2[llm.Event, error] {
 	cfg := p.settings()
-	body, err := chatBody(cfg, req, true, chatAssistant, applyOpenAIThinking)
+	body, err := chatBody(cfg, req, true, p.assistantEncoder(), applyOpenAIThinking)
 	return chatStream(ctx, cfg, req, body, err)
+}
+
+func (p OpenAI) assistantEncoder() func(llm.Turn) (map[string]any, bool) {
+	if p.ReplayReasoning {
+		return deepSeekAssistant
+	}
+	return chatAssistant
 }
 
 func chatComplete(ctx context.Context, cfg transport.Settings, req llm.Request, body []byte, err error) (llm.Message, error) {

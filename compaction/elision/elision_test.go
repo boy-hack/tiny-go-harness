@@ -33,6 +33,12 @@ func TestElidesOldToolOutput(t *testing.T) {
 	if err != nil || !strings.Contains(got.Summary, "[conversation summary so far]") {
 		t.Fatal(err, got.Summary)
 	}
+	if len(got.History) < 2 || got.History[0].Role != llm.RoleSystem {
+		t.Fatalf("expected preserved system turn at index 0, got %#v", got.History)
+	}
+	if got.History[1].Role != llm.RoleUser || !strings.Contains(got.History[1].Text(), "[conversation summary so far]") {
+		t.Fatalf("expected summary emitted as user turn (preserving system cache), got role=%s text=%q", got.History[1].Role, got.History[1].Text())
+	}
 }
 
 func toolResult(name, id, text string) llm.Turn {

@@ -28,11 +28,22 @@ type Summarize func(ctx context.Context, system, user string, maxTokens int) (te
 // Request is one compaction attempt. Overflow forces recovery after the provider
 // rejected the prompt for size.
 type Request struct {
-	History   []llm.Turn
-	Window    int
-	Summarize Summarize
-	Overflow  bool
-	OnStart   func(tokens int)
+	History          []llm.Turn
+	Window           int
+	Summarize        Summarize
+	Overflow         bool
+	LastPromptTokens int
+	OnStart          func(tokens int)
+}
+
+// EffectiveTokens returns the larger of the heuristic token estimate and the
+// last provider-reported prompt token count when available.
+func (r Request) EffectiveTokens(turns []llm.Turn) int {
+	estimated := Tokens(turns)
+	if r.LastPromptTokens > estimated {
+		return r.LastPromptTokens
+	}
+	return estimated
 }
 
 // Result is the history the next model request should see.

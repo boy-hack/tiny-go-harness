@@ -28,10 +28,16 @@ func init() {
 func (algorithm) Name() string { return string(compaction.Window) }
 
 func (algorithm) Apply(ctx context.Context, req compaction.Request) (compaction.Result, error) {
-	if !req.Overflow && (req.Window <= compaction.ReserveTokens || compaction.Tokens(req.History) <= req.Window-compaction.ReserveTokens) {
+	tokens := req.EffectiveTokens(req.History)
+	if !req.Overflow && (req.Window <= compaction.ReserveTokens || tokens <= req.Window-compaction.ReserveTokens) {
 		return compaction.Result{History: req.History}, nil
 	}
-	old, recent := splitRecent(req.History)
+	head, body := splitSystemHead(req.History)
+	keep := keepBudget(req.Window)
+	old, recent := splitRecent(body, keep)
+	if len(old) == 0 && req.Overflow && len(body) > 0 {
+		old, recent = append([]llm.Turn(nil), body...), nil
+	}
 	if len(old) == 0 {
 		return compaction.Result{History: req.History}, nil
 	}
@@ -39,7 +45,7 @@ func (algorithm) Apply(ctx context.Context, req compaction.Request) (compaction.
 		return compaction.Result{}, errors.New("window compaction requires a summarizer")
 	}
 	if req.OnStart != nil {
-		req.OnStart(compaction.Tokens(req.History))
+		req.OnStart(tokens)
 	}
 	system, err := systemPrompt()
 	if err != nil {
@@ -58,37 +64,51 @@ func (algorithm) Apply(ctx context.Context, req compaction.Request) (compaction.
 	}
 	read, modified := touchedFiles(old)
 	summary := summaryPrefix + strings.TrimSpace(withFiles(text, read, modified)) + summarySuffix
-	out := []llm.Turn{req.History[0], compaction.TextTurn(llm.RoleUser, summary)}
+	out := append([]llm.Turn(nil), head...)
+	out = append(out, compaction.TextTurn(llm.RoleUser, summary))
 	out = append(out, recent...)
 	return compaction.Result{History: out, Summary: summary, Changed: true}, nil
 }
 
-func splitRecent(turns []llm.Turn) (old, recent []llm.Turn) {
+func splitSystemHead(turns []llm.Turn) (head, rest []llm.Turn) {
+	i := 0
+	for i < len(turns) && turns[i].Role == llm.RoleSystem {
+		i++
+	}
+	return append([]llm.Turn(nil), turns[:i]...), turns[i:]
+}
+
+func keepBudget(window int) int {
+	keep := keepRecentTokens
+	if budget := window - compaction.ReserveTokens; budget > 0 && budget/2 < keep {
+		keep = budget / 2
+	}
+	return keep
+}
+
+func splitRecent(turns []llm.Turn, keep int) (old, recent []llm.Turn) {
 	used := 0
-	cut := len(turns)
+	cut := 0
 	for i := len(turns) - 1; i >= 0; i-- {
 		used += compaction.Tokens(turns[i : i+1])
-		if used > keepRecentTokens {
-			cut = nextCut(turns, i)
+		if used > keep {
+			cut = nextCut(turns, i+1)
 			break
 		}
-		cut = i
 	}
 	return append([]llm.Turn(nil), turns[:cut]...), append([]llm.Turn(nil), turns[cut:]...)
 }
 
 func nextCut(turns []llm.Turn, index int) int {
+	if index >= len(turns) {
+		return len(turns)
+	}
 	for i := index; i < len(turns); i++ {
 		if cuttable(turns[i]) {
 			return i
 		}
 	}
-	for i := index; i >= 0; i-- {
-		if cuttable(turns[i]) {
-			return i
-		}
-	}
-	return index
+	return len(turns)
 }
 
 func cuttable(turn llm.Turn) bool {
