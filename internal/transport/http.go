@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/boy-hack/tiny-go-harness/llm"
@@ -192,36 +193,51 @@ func ReadSSE(r io.Reader, fn func(event, data string) error) error {
 }
 
 type idleReadCloser struct {
-	rc   io.ReadCloser
-	idle time.Duration
+	rc       io.ReadCloser
+	idle     time.Duration
+	timer    *time.Timer
+	timedOut atomic.Bool
+	closed   atomic.Bool
+}
+
+func newIdleReadCloser(rc io.ReadCloser, idle time.Duration) *idleReadCloser {
+	reader := &idleReadCloser{rc: rc, idle: idle}
+	reader.timer = time.AfterFunc(idle, func() {
+		if reader.closed.Load() {
+			return
+		}
+		reader.timedOut.Store(true)
+		_ = reader.rc.Close()
+	})
+	return reader
 }
 
 func (i *idleReadCloser) Read(p []byte) (int, error) {
-	type result struct {
-		n   int
-		err error
-	}
-	done := make(chan result, 1)
-	go func() {
-		n, err := i.rc.Read(p)
-		done <- result{n, err}
-	}()
-	timer := time.NewTimer(i.idle)
-	defer timer.Stop()
-	select {
-	case res := <-done:
-		return res.n, res.err
-	case <-timer.C:
-		i.rc.Close()
+	if i.timedOut.Load() {
 		return 0, fmt.Errorf("stream idle for %s", i.idle)
 	}
+	i.timer.Reset(i.idle)
+	n, err := i.rc.Read(p)
+	if err != nil {
+		i.timer.Stop()
+		if i.timedOut.Load() {
+			return n, fmt.Errorf("stream idle for %s", i.idle)
+		}
+		return n, err
+	}
+	i.timer.Reset(i.idle)
+	return n, nil
 }
 
-func (i *idleReadCloser) Close() error { return i.rc.Close() }
+func (i *idleReadCloser) Close() error {
+	i.closed.Store(true)
+	i.timer.Stop()
+	return i.rc.Close()
+}
 
 func (e *endpoint) streamBody(body io.ReadCloser) io.ReadCloser {
 	if e.customClient {
 		return body
 	}
-	return &idleReadCloser{rc: body, idle: idleTimeout}
+	return newIdleReadCloser(body, idleTimeout)
 }

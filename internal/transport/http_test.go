@@ -159,3 +159,23 @@ func TestDefaultHTTPClientReusesPool(t *testing.T) {
 		t.Fatalf("expected shared http.Client instance, got %p vs %p", first, second)
 	}
 }
+
+func TestIdleReadCloserTimeoutAndRead(t *testing.T) {
+	pr, pw := io.Pipe()
+	reader := newIdleReadCloser(pr, 40*time.Millisecond)
+	defer reader.Close()
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		_, _ = pw.Write([]byte("chunk"))
+	}()
+	buf := make([]byte, 16)
+	n, err := reader.Read(buf)
+	if err != nil || string(buf[:n]) != "chunk" {
+		t.Fatalf("read = (%q, %v)", string(buf[:n]), err)
+	}
+	_, err = reader.Read(buf)
+	if err == nil || !strings.Contains(err.Error(), "stream idle") {
+		t.Fatalf("expected idle timeout error, got %v", err)
+	}
+	_ = pw.Close()
+}
