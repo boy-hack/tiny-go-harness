@@ -225,9 +225,6 @@ func (t *LsTool) Execute(_ context.Context, args json.RawMessage) (string, error
 	if err != nil {
 		return "", err
 	}
-	if err != nil {
-		return "", err
-	}
 	if info, err := os.Stat(target); err != nil {
 		return "", err
 	} else if !info.IsDir() {

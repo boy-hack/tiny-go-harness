@@ -22,17 +22,11 @@ func (t *WriteFileTool) Name() string {
 }
 
 func (t *WriteFileTool) Definition() Tool {
-
 	return Tool{
-
-		Name: t.Name(),
-
+		Name:        t.Name(),
 		Description: "Create or completely overwrite a UTF-8 text file. Parent directories are created automatically.",
-
 		Parameters: ObjectSchema([]string{"path", "content"}, map[string]Schema{
-
-			"path": StringSchema("File path relative to the workspace, or an absolute path inside it"),
-
+			"path":    StringSchema("File path relative to the workspace, or an absolute path inside it"),
 			"content": StringSchema("Complete file content"),
 		}),
 	}

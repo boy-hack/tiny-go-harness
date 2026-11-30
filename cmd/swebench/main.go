@@ -14,9 +14,9 @@ import (
 func main() {
 	data := flag.String("data", "", "本地 SWE-bench JSON/JSONL；为空时下载 Lite 前 100 题并缓存")
 	datasetURL := flag.String("dataset-url", "", "Hugging Face datasets-server JSON rows URL")
-	model := flag.String("model", eval.DefaultModel, "模型名（OpenAI 兼容端点）")
-	baseURL := flag.String("base-url", eval.DefaultBaseURL, "OpenAI 兼容端点，需包含 /v1")
-	apiKey := flag.String("api-key", eval.DefaultAPIKey, "API Key")
+	model := flag.String("model", "", "模型名（默认读 TINY_HARNESS_MODEL/OPENAI_MODEL，否则 "+eval.DefaultModel+"）")
+	baseURL := flag.String("base-url", "", "OpenAI 兼容端点（默认读 TINY_HARNESS_BASE_URL/OPENAI_BASE_URL，否则 "+eval.DefaultBaseURL+"）")
+	apiKey := flag.String("api-key", "", "API Key（默认读 TINY_HARNESS_API_KEY/OPENAI_API_KEY，否则 "+eval.DefaultAPIKey+"）")
 	instance := flag.String("instance", "", "只运行指定 instance_id")
 	limit := flag.Int("limit", 1, "最多运行多少题；0 表示全部")
 	maxTurns := flag.Int("max-turns", 0, "每题最大轮数；0 使用默认 199")

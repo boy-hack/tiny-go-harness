@@ -21,6 +21,15 @@ const (
 	task         = "编写冒泡排序算法的 Go 文件，并补充表驱动测试使其通过 go test"
 )
 
+func envOr(keys []string, fallback string) string {
+	for _, key := range keys {
+		if value := os.Getenv(key); value != "" {
+			return value
+		}
+	}
+	return fallback
+}
+
 func main() {
 	log.SetFlags(0)
 	if err := run(); err != nil {
@@ -33,7 +42,10 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("获取工作目录: %w", err)
 	}
-	model := provider.NewOpenAIProvider(localBaseURL, localAPIKey, localModel)
+	baseURL := envOr([]string{"TINY_HARNESS_BASE_URL", "OPENAI_BASE_URL"}, localBaseURL)
+	apiKey := envOr([]string{"TINY_HARNESS_API_KEY", "OPENAI_API_KEY"}, localAPIKey)
+	modelName := envOr([]string{"TINY_HARNESS_MODEL", "OPENAI_MODEL"}, localModel)
+	model := provider.NewOpenAIProvider(baseURL, apiKey, modelName)
 	registry := tools.NewRegistry(tools.Local(workDir)...)
 
 	runner, err := dag.NewRunner(dag.Config{

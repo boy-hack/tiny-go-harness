@@ -154,18 +154,7 @@ type DAGHooks struct {
 // the test command, so a case passes only when the worker actually finished the
 // task and the judge verified it.
 func RunDAG(ctx context.Context, opts DAGOptions, hooks DAGHooks) (SuiteReport, string, error) {
-	model := opts.Model
-	if model == "" {
-		model = DefaultModel
-	}
-	baseURL := opts.BaseURL
-	if baseURL == "" {
-		baseURL = DefaultBaseURL
-	}
-	apiKey := opts.APIKey
-	if apiKey == "" {
-		apiKey = DefaultAPIKey
-	}
+	model, baseURL, apiKey := ResolveEndpoint(opts.Model, opts.BaseURL, opts.APIKey)
 	if hooks.OnBegin != nil {
 		hooks.OnBegin(model, len(DAGSuite()))
 	}

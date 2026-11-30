@@ -26,21 +26,18 @@ import time
 from pathlib import Path
 
 
-def find_run_report(run_id: str) -> Path | None:
-    """Return the run-level report written to the working directory.
-
-    ``swebench.harness.run_evaluation`` writes one summary JSON per model as
-    ``<model>.<run_id>.json`` (for example ``group__free.swebench-smoke-5.json``)
-    in the current directory. It contains ``resolved_instances`` and
-    ``submitted_instances``, unlike the per-instance ``report.json`` files.
-    """
-    for candidate in sorted(Path.cwd().glob(f"*.{run_id}.json")):
-        try:
-            data = json.loads(candidate.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+def find_run_report(run_id: str, report_dir: Path) -> Path | None:
+    """Return the run-level report written by ``swebench.harness.run_evaluation``."""
+    for directory in (report_dir, Path.cwd()):
+        if not directory.exists():
             continue
-        if isinstance(data, dict) and "resolved_instances" in data:
-            return candidate
+        for candidate in sorted(directory.glob(f"*.{run_id}.json")):
+            try:
+                data = json.loads(candidate.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(data, dict) and "resolved_instances" in data:
+                return candidate
     return None
 
 
@@ -72,6 +69,7 @@ def main() -> int:
     parser.add_argument("--split", default="test")
     parser.add_argument("--max-workers", type=int, default=1)
     parser.add_argument("--run-id", default="")
+    parser.add_argument("--report-dir", default="benchmark-results")
     args = parser.parse_args()
 
     try:
@@ -81,6 +79,8 @@ def main() -> int:
         return 2
 
     run_id = args.run_id or time.strftime("%Y%m%d-%H%M%S")
+    report_dir = Path(args.report_dir)
+    report_dir.mkdir(parents=True, exist_ok=True)
     command = [
         sys.executable,
         "-m",
@@ -95,13 +95,15 @@ def main() -> int:
         str(args.max_workers),
         "--run_id",
         run_id,
+        "--report_dir",
+        str(report_dir),
     ]
     print(" ".join(command))
     result = subprocess.run(command)
     if result.returncode != 0:
         return result.returncode
 
-    report = find_run_report(run_id) or find_instance_report(run_id)
+    report = find_run_report(run_id, report_dir) or find_instance_report(run_id)
     if report is None:
         print(f"No report found for run_id {run_id}", file=sys.stderr)
         return 1

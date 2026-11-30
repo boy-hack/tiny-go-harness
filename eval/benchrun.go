@@ -5,7 +5,9 @@ package eval
 
 import (
 	"context"
+	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/boy-hack/tiny-go-harness/llm"
@@ -65,21 +67,28 @@ func newProvider(baseURL, apiKey, model string) llm.Provider {
 	return provider.NewOpenAIProvider(baseURL, apiKey, model)
 }
 
+// ResolveEndpoint resolves model, baseURL, and apiKey with precedence:
+// explicit argument > environment variables > package defaults.
+func ResolveEndpoint(model, baseURL, apiKey string) (resolvedModel, resolvedBaseURL, resolvedAPIKey string) {
+	resolvedModel = firstNonEmpty(model, os.Getenv("TINY_HARNESS_MODEL"), os.Getenv("OPENAI_MODEL"), DefaultModel)
+	resolvedBaseURL = firstNonEmpty(baseURL, os.Getenv("TINY_HARNESS_BASE_URL"), os.Getenv("OPENAI_BASE_URL"), DefaultBaseURL)
+	resolvedAPIKey = firstNonEmpty(apiKey, os.Getenv("TINY_HARNESS_API_KEY"), os.Getenv("OPENAI_API_KEY"), DefaultAPIKey)
+	return resolvedModel, resolvedBaseURL, resolvedAPIKey
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
 // RunMicro executes the Go-test-backed micro tasks serially and writes a JSON
 // report. It returns the report and the path it was written to.
 func RunMicro(ctx context.Context, opts MicroOptions, hooks MicroHooks) (SuiteReport, string, error) {
-	model := opts.Model
-	if model == "" {
-		model = DefaultModel
-	}
-	baseURL := opts.BaseURL
-	if baseURL == "" {
-		baseURL = DefaultBaseURL
-	}
-	apiKey := opts.APIKey
-	if apiKey == "" {
-		apiKey = DefaultAPIKey
-	}
+	model, baseURL, apiKey := ResolveEndpoint(opts.Model, opts.BaseURL, opts.APIKey)
 	if hooks.OnBegin != nil {
 		hooks.OnBegin(model, len(DefaultSuite()))
 	}
@@ -108,18 +117,7 @@ func RunMicro(ctx context.Context, opts MicroOptions, hooks MicroHooks) (SuiteRe
 // metrics. It never grades resolved status; official Docker grading is
 // separate. It returns the report along with the metrics and predictions paths.
 func RunSwebench(ctx context.Context, opts SwebenchOptions, hooks SWEHooks) (SWEReport, string, string, error) {
-	model := opts.Model
-	if model == "" {
-		model = DefaultModel
-	}
-	baseURL := opts.BaseURL
-	if baseURL == "" {
-		baseURL = DefaultBaseURL
-	}
-	apiKey := opts.APIKey
-	if apiKey == "" {
-		apiKey = DefaultAPIKey
-	}
+	model, baseURL, apiKey := ResolveEndpoint(opts.Model, opts.BaseURL, opts.APIKey)
 	dataPath := opts.Data
 	if dataPath == "" {
 		path, err := FetchSWEDataset(ctx, nil, opts.DatasetURL, "benchmark-data")
