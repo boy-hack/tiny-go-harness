@@ -1,6 +1,7 @@
 package prompts
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/boy-hack/tiny-go-harness/harness/skills"
@@ -34,7 +35,25 @@ func TestBuildSystemPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Log(buf)
+	if !strings.Contains(buf, "## rules\n") || !strings.Contains(buf, "Keep changes inside the workspace.") {
+		t.Fatalf("system prompt missing role rules:\n%s", buf)
+	}
+	if !strings.Contains(buf, "## instruction\n") {
+		t.Fatalf("system prompt missing instruction:\n%s", buf)
+	}
+}
+
+func TestBuildSystemPromptOmitsEmptySections(t *testing.T) {
+	buf, err := BuildSystemPrompt(Input{
+		Role: Role{Description: "Custom"},
+		Cwd:  "/tmp",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf, "## instruction") || strings.Contains(buf, "## rules") {
+		t.Fatalf("unexpected empty section headers:\n%s", buf)
+	}
 }
 
 func TestRenderToolsIsDeterministic(t *testing.T) {

@@ -67,6 +67,13 @@ func (r *registryImpl) Execute(ctx context.Context, call ToolCall) ToolResult {
 			Output:     err,
 			IsError:    true}
 	}
+	if call.ArgumentsError != "" {
+		return ToolResult{
+			ToolCallID: call.ID,
+			Output:     fmt.Sprintf("Invalid arguments for %s: %s", call.Name, call.ArgumentsError),
+			IsError:    true,
+		}
+	}
 	execute, err := tool.Execute(ctx, call.Arguments)
 	if err != nil {
 		errMsg := fmt.Sprintf("Error executing %s: %v", call.Name, err)

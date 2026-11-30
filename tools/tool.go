@@ -57,9 +57,10 @@ type Tool struct {
 
 // ToolCall is one model request to run a tool.
 type ToolCall struct {
-	ID        string
-	Name      string
-	Arguments json.RawMessage
+	ID             string
+	Name           string
+	Arguments      json.RawMessage
+	ArgumentsError string
 }
 
 // ToolResult is the local result of one tool call.

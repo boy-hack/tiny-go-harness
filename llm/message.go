@@ -74,9 +74,10 @@ func (m Message) ToolCalls() []tools.ToolCall {
 			raw = json.RawMessage("{}")
 		}
 		out = append(out, tools.ToolCall{
-			ID:        block.ID,
-			Name:      block.Name,
-			Arguments: append(json.RawMessage(nil), raw...),
+			ID:             block.ID,
+			Name:           block.Name,
+			Arguments:      append(json.RawMessage(nil), raw...),
+			ArgumentsError: block.ArgumentsError,
 		})
 	}
 	return out

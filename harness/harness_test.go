@@ -382,6 +382,89 @@ func TestCompactStartEmittedBeforeSummarizeAndCompactEnd(t *testing.T) {
 	}
 }
 
+func TestSubagentDefaultsToCoderRole(t *testing.T) {
+	model := &scripted{messages: []llm.Message{
+		toolMessage("sub1", "agent", `{"mode":"spawn","prompt":"say hi"}`),
+		{Content: []llm.ContentBlock{{Type: llm.BlockText, Text: "hi from child"}}, StopReason: llm.StopStop},
+		{Content: []llm.ContentBlock{{Type: llm.BlockText, Text: "parent done"}}, StopReason: llm.StopStop},
+	}}
+	agent, err := New(Config{Provider: model, Tools: tools.NewRegistry(), WorkDir: t.TempDir()}, "delegate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var toolEnd ToolEnd
+	for event := range agent.Run(context.Background()) {
+		if end, ok := event.(ToolEnd); ok {
+			toolEnd = end
+		}
+	}
+	if toolEnd.IsError || toolEnd.Output != "hi from child" {
+		t.Fatalf("subagent result = %#v", toolEnd)
+	}
+}
+
+func TestInvalidToolArgumentsPropagatedWithoutExecuting(t *testing.T) {
+	executed := false
+	tool := &flagTool{name: "read_file", onRun: func() (string, error) {
+		executed = true
+		return "should not run", nil
+	}}
+	model := &scripted{messages: []llm.Message{
+		{
+			StopReason: llm.StopToolUse,
+			Content: []llm.ContentBlock{{
+				Type:           llm.BlockToolUse,
+				ID:             "bad1",
+				Name:           "read_file",
+				ArgumentsError: "tool arguments were not a JSON object: {bad",
+			}},
+		},
+		{Content: []llm.ContentBlock{{Type: llm.BlockText, Text: "recovered"}}, StopReason: llm.StopStop},
+	}}
+	agent, err := New(Config{Provider: model, Tools: tools.NewRegistry(tool), WorkDir: t.TempDir()}, "read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var toolEnd ToolEnd
+	for event := range agent.Run(context.Background()) {
+		if end, ok := event.(ToolEnd); ok {
+			toolEnd = end
+		}
+	}
+	if executed {
+		t.Fatal("tool should not execute when ArgumentsError is set")
+	}
+	if !toolEnd.IsError || !strings.Contains(toolEnd.Output, "tool arguments were not a JSON object: {bad") {
+		t.Fatalf("toolEnd = %#v", toolEnd)
+	}
+}
+
+func TestRecoveryHintOnlyAppliedOnToolErrors(t *testing.T) {
+	okTool := &flagTool{name: "read_file", onRun: func() (string, error) {
+		return "source mentions: does not exist and old_text not found", nil
+	}}
+	model := &scripted{messages: []llm.Message{
+		toolMessage("ok1", "read_file", `{}`),
+		{Content: []llm.ContentBlock{{Type: llm.BlockText, Text: "done"}}, StopReason: llm.StopStop},
+	}}
+	agent, err := New(Config{Provider: model, Tools: tools.NewRegistry(okTool), WorkDir: t.TempDir()}, "read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var toolEnd ToolEnd
+	for event := range agent.Run(context.Background()) {
+		if end, ok := event.(ToolEnd); ok {
+			toolEnd = end
+		}
+	}
+	if toolEnd.IsError {
+		t.Fatalf("expected non-error tool result, got %#v", toolEnd)
+	}
+	if strings.Contains(toolEnd.Output, "[recovery hint]") {
+		t.Fatalf("unexpected recovery hint on successful tool output: %q", toolEnd.Output)
+	}
+}
+
 type scripted struct {
 	mu            sync.Mutex
 	messages      []llm.Message
@@ -464,6 +547,19 @@ func (t *concurrencyTool) maxActive() int {
 func (echoTool) Execute(context.Context, json.RawMessage) (string, error) {
 	time.Sleep(10 * time.Millisecond)
 	return "ok", nil
+}
+
+type flagTool struct {
+	name  string
+	onRun func() (string, error)
+}
+
+func (f *flagTool) Name() string { return f.name }
+func (f *flagTool) Definition() tools.Tool {
+	return tools.Tool{Name: f.name, Parameters: tools.ObjectSchema(nil, nil)}
+}
+func (f *flagTool) Execute(context.Context, json.RawMessage) (string, error) {
+	return f.onRun()
 }
 
 func toolMessage(id, name, args string) llm.Message {

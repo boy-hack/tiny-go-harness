@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/boy-hack/tiny-go-harness/llm"
+	"github.com/boy-hack/tiny-go-harness/tools"
 )
 
 type scriptedProvider struct {
@@ -122,5 +123,37 @@ func TestRunnerProvesEnd(t *testing.T) {
 	end := runToEnd(t, p, Config{Provider: p, Goal: "solve the task"})
 	if !end.Success {
 		t.Fatalf("expected success, got error %v", end.Error)
+	}
+}
+
+func TestRunnerDecideExcludesMutatingWorkspaceTools(t *testing.T) {
+	var decideTools []string
+	p := &scriptedProvider{step: func(count int, req llm.Request) llm.Message {
+		if count == 2 {
+			for _, tool := range req.Tools {
+				decideTools = append(decideTools, tool.Name)
+			}
+		}
+		return textMsg("done")
+	}}
+	workDir := t.TempDir()
+	reg := tools.NewRegistry(
+		tools.NewReadFileTool(workDir),
+		tools.NewWriteFileTool(workDir),
+		tools.NewEditFileTool(workDir),
+		tools.NewBashTool(workDir),
+	)
+	_ = runToEnd(t, p, Config{Provider: p, Tools: reg, WorkDir: workDir, Goal: "test", MaxEmptyRounds: 1})
+	hasRead := false
+	for _, name := range decideTools {
+		if name == "read_file" {
+			hasRead = true
+		}
+		if name == "bash" || name == "write_file" || name == "edit_file" {
+			t.Fatalf("PhaseDecide should not expose %q, tools=%v", name, decideTools)
+		}
+	}
+	if !hasRead {
+		t.Fatalf("PhaseDecide should retain read_file, tools=%v", decideTools)
 	}
 }

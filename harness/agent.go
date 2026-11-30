@@ -24,7 +24,10 @@ func (a *Agent) runAgentTool(ctx context.Context, mode, roleName, task string) (
 		return "", fmt.Errorf("agent depth %d exceeded", maxAgentDepth)
 	}
 	if roleName == "" {
-		roleName = "explorer"
+		roleName = strings.TrimSpace(a.cfg.Role)
+		if roleName == "" {
+			roleName = "coder"
+		}
 	}
 	role, err := prompts.LoadRole(roleName)
 	if err != nil {

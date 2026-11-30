@@ -384,6 +384,7 @@ type anthBlock struct {
 	id        string
 	name      string
 	input     strings.Builder
+	initInput json.RawMessage
 }
 
 func (anthropicCodec) parseStream(r io.Reader, yield func(llm.Event) error) (llm.Message, error) {
@@ -405,9 +406,10 @@ func (anthropicCodec) parseStream(r io.Reader, yield func(llm.Event) error) (llm
 				StopReason  string `json:"stop_reason"`
 			} `json:"delta"`
 			ContentBlock struct {
-				Type string `json:"type"`
-				ID   string `json:"id"`
-				Name string `json:"name"`
+				Type  string          `json:"type"`
+				ID    string          `json:"id"`
+				Name  string          `json:"name"`
+				Input json.RawMessage `json:"input"`
 			} `json:"content_block"`
 			Message struct {
 				Usage struct {
@@ -433,7 +435,7 @@ func (anthropicCodec) parseStream(r io.Reader, yield func(llm.Event) error) (llm
 			usage.CacheRead = int(event.Message.Usage.CacheReadInputTokens)
 			usage.CacheWrite = int(event.Message.Usage.CacheCreationInputTokens)
 		case "content_block_start":
-			block := &anthBlock{kind: event.ContentBlock.Type, id: event.ContentBlock.ID, name: event.ContentBlock.Name}
+			block := &anthBlock{kind: event.ContentBlock.Type, id: event.ContentBlock.ID, name: event.ContentBlock.Name, initInput: event.ContentBlock.Input}
 			blocks[event.Index] = block
 			order = append(order, event.Index)
 			if block.kind == "tool_use" {
@@ -498,7 +500,11 @@ func (anthropicCodec) parseStream(r io.Reader, yield func(llm.Event) error) (llm
 			if id == "" {
 				id = transport.NewID("toolu", index+1)
 			}
-			msg.Content = append(msg.Content, llm.ContentBlock{Type: llm.BlockToolUse, ID: id, Name: block.name, Input: json.RawMessage(block.input.String())})
+			input := json.RawMessage(block.input.String())
+			if len(input) == 0 && len(block.initInput) > 0 {
+				input = append(json.RawMessage(nil), block.initInput...)
+			}
+			msg.Content = append(msg.Content, llm.ContentBlock{Type: llm.BlockToolUse, ID: id, Name: block.name, Input: input})
 		}
 	}
 	if !sawStop {

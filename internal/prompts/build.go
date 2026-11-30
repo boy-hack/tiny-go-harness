@@ -11,11 +11,18 @@ import (
 
 func BuildSystemPrompt(in Input) (string, error) {
 	buf := strings.Builder{}
-	buf.WriteString(in.Role.Description)
-	buf.WriteByte('\n')
+	if desc := strings.TrimSpace(in.Role.Description); desc != "" {
+		buf.WriteString(desc)
+		buf.WriteString("\n\n")
+	}
 	buf.WriteString(renderTools(in.Tools, in.Role.Tools))
 	buf.WriteString(renderSkills(in.Skills))
-	buf.WriteString("## instruction\n" + in.Role.Instruction + "\n")
+	if inst := strings.TrimSpace(in.Role.Instruction); inst != "" {
+		buf.WriteString("## instruction\n" + inst + "\n\n")
+	}
+	if rules := strings.TrimSpace(in.Role.Rules); rules != "" {
+		buf.WriteString("## rules\n" + rules + "\n\n")
+	}
 	buf.WriteString("## current work directory\n<cwd>" + in.Cwd + "</cwd>")
 	return strings.TrimSpace(buf.String()), nil
 }

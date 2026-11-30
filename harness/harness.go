@@ -462,7 +462,9 @@ func (a *Agent) execute(ctx context.Context, out chan<- Event, calls []tools.Too
 				started := time.Now()
 				send(ctx, out, ToolStart{ID: call.ID, Name: call.Name, Args: string(call.Arguments)})
 				result := a.cfg.Tools.Execute(ctx, call)
-				result.Output = recoveryHint(call.Name, result.Output)
+				if result.IsError {
+					result.Output = recoveryHint(call.Name, result.Output)
+				}
 				send(ctx, out, ToolEnd{ID: call.ID, Name: call.Name, Output: result.Output, IsError: result.IsError, Duration: time.Since(started).Milliseconds()})
 				results[index] = toolResult(call.ID, result.Output, result.IsError)
 			}

@@ -283,6 +283,9 @@ func (r *Runner) runPhase(ctx context.Context, phase Phase, node *Node) error {
 
 	registry := tools.NewRegistry()
 	for _, def := range r.cfg.Tools.GetAvailableTools() {
+		if phase == PhaseDecide && isDecideBlockedTool(def.Name) {
+			continue
+		}
 		if base, ok := r.cfg.Tools.Get(def.Name); ok {
 			registry.Register(base)
 		}
@@ -345,6 +348,15 @@ func (r *Runner) roleTurns(phase Phase) int {
 		return r.cfg.RoleTurns.Decide
 	}
 	return r.cfg.RoleTurns.Execute
+}
+
+func isDecideBlockedTool(name string) bool {
+	switch name {
+	case "bash", "write_file", "edit_file", "agent":
+		return true
+	default:
+		return false
+	}
 }
 
 func (r *Runner) systemPrompt(phase Phase, node *Node) string {

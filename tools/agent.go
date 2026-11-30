@@ -24,7 +24,7 @@ func (t *AgentTool) Definition() Tool {
 		Description: "Delegate a self-contained task to a subagent and return only its final text. Use spawn for a fresh context or fork to inherit the parent's completed conversation.",
 		Parameters: ObjectSchema([]string{"mode", "prompt"}, map[string]Schema{
 			"mode":   EnumSchema("Delegation mode: spawn starts fresh; fork inherits completed history", "spawn", "fork"),
-			"role":   StringSchema("Subagent role (default: explorer)"),
+			"role":   StringSchema("Subagent role (default: coder)"),
 			"prompt": StringSchema("Self-contained task for the subagent"),
 		}),
 	}
