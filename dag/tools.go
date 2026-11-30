@@ -90,10 +90,42 @@ func requireID(raw, label string) (string, error) {
 	return id, nil
 }
 
+// resolveNodeID resolves a node reference. It accepts exact local ids plus the
+// semantic names "begin", "bootstrap"/"boot", "goal", and "end", which models
+// prefer over the generated n-prefixed ids.
+func (t *toolContext) resolveNodeID(raw, label string) (string, error) {
+	id, err := requireID(raw, label)
+	if err != nil {
+		return "", err
+	}
+	if t.store.GetNode(id) != nil {
+		return id, nil
+	}
+	switch strings.ToLower(id) {
+	case "begin":
+		if n := t.store.GetBeginNode(); n != nil {
+			return n.LocalID, nil
+		}
+	case "bootstrap", "boot":
+		if nodes := t.store.GetByKind(KindBootstrap); len(nodes) > 0 {
+			return nodes[0].LocalID, nil
+		}
+	case "goal":
+		if nodes := t.store.GetGoalNodes(); len(nodes) > 0 {
+			return nodes[0].LocalID, nil
+		}
+	case "end":
+		if n := t.store.GetEndNode(); n != nil {
+			return n.LocalID, nil
+		}
+	}
+	return "", fmt.Errorf("%s %s does not exist", label, id)
+}
+
 // requireWorkParent validates an intent_id used as a fact/finding parent: it
 // must exist and must not be begin/end.
 func (t *toolContext) requireWorkParent(raw string) (string, error) {
-	id, err := requireID(raw, "intent_id")
+	id, err := t.resolveNodeID(raw, "intent_id")
 	if err != nil {
 		return "", err
 	}
@@ -284,7 +316,7 @@ func (t *addSubGoalTool) Execute(_ context.Context, args json.RawMessage) (strin
 	if err := json.Unmarshal(args, &in); err != nil {
 		return "", fmt.Errorf("invalid arguments: %w", err)
 	}
-	parentID, err := requireID(in.IntentID, "intent_id")
+	parentID, err := t.ctx.resolveNodeID(in.IntentID, "intent_id")
 	if err != nil {
 		return "", err
 	}
@@ -334,7 +366,7 @@ func (t *addIntentTool) Execute(_ context.Context, args json.RawMessage) (string
 	if err := json.Unmarshal(args, &in); err != nil {
 		return "", fmt.Errorf("invalid arguments: %w", err)
 	}
-	parentID, err := requireID(in.IntentID, "intent_id")
+	parentID, err := t.ctx.resolveNodeID(in.IntentID, "intent_id")
 	if err != nil {
 		return "", err
 	}
@@ -379,7 +411,7 @@ func (t *completeIntentTool) Execute(_ context.Context, args json.RawMessage) (s
 	if err := json.Unmarshal(args, &in); err != nil {
 		return "", fmt.Errorf("invalid arguments: %w", err)
 	}
-	id, err := requireID(in.IntentID, "intent_id")
+	id, err := t.ctx.completeTargetID(in.IntentID)
 	if err != nil {
 		return "", err
 	}
@@ -403,6 +435,29 @@ func (t *completeIntentTool) Execute(_ context.Context, args json.RawMessage) (s
 	}
 	t.ctx.store.ConcludeIntent(id, state, in.Note)
 	return jsonResult(map[string]any{"ok": true, "intent_id": id, "state": state}), nil
+}
+
+func (t *toolContext) completeTargetID(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	switch strings.ToLower(trimmed) {
+	case "", "self", "current", "me":
+		_, _, _, current := t.policy()
+		if current == "" {
+			return "", fmt.Errorf("intent_id is required")
+		}
+		return current, nil
+	}
+	id, err := t.resolveNodeID(trimmed, "intent_id")
+	if err == nil {
+		return id, nil
+	}
+	_, _, _, current := t.policy()
+	if current != "" {
+		if n := t.store.GetNode(current); n != nil && strings.EqualFold(string(n.Kind), trimmed) {
+			return current, nil
+		}
+	}
+	return "", err
 }
 
 type proveEndTool struct{ ctx *toolContext }

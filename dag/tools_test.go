@@ -101,3 +101,29 @@ func TestProveEndJudgeGate(t *testing.T) {
 		t.Fatal("end must be done after judge acceptance")
 	}
 }
+
+func TestAddSubGoalAcceptsSemanticParentNames(t *testing.T) {
+	s := NewStore()
+	begin := SeedBegin(s, "g")
+	SeedEnd(s, "e")
+	boot := SeedBootstrap(s, begin.LocalID)
+	list, ctx := NewGraphTools(s)
+	ctx.setPolicy(true, false, true, boot.LocalID)
+	var addSubGoal tool
+	for _, base := range list {
+		if base.Name() == "add_subgoal" {
+			addSubGoal = base
+		}
+	}
+	if addSubGoal == nil {
+		t.Fatal("add_subgoal tool missing")
+	}
+	for _, parent := range []string{"begin", "bootstrap", "boot"} {
+		if _, err := call(t, addSubGoal, map[string]any{"summary": "s", "intent_id": parent}); err != nil {
+			t.Fatalf("add_subgoal with parent %q should resolve: %v", parent, err)
+		}
+	}
+	if _, err := call(t, addSubGoal, map[string]any{"summary": "s", "intent_id": "end"}); err == nil {
+		t.Fatal("add_subgoal with end parent must be rejected")
+	}
+}
