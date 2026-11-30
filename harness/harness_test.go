@@ -1,8 +1,10 @@
 package harness
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"iter"
 	"strings"
 	"sync"
@@ -462,6 +464,120 @@ func TestRecoveryHintOnlyAppliedOnToolErrors(t *testing.T) {
 	}
 	if strings.Contains(toolEnd.Output, "[recovery hint]") {
 		t.Fatalf("unexpected recovery hint on successful tool output: %q", toolEnd.Output)
+	}
+}
+
+func TestErrMaxTurnsReachedSentinel(t *testing.T) {
+	model := &scripted{messages: []llm.Message{
+		toolMessage("t1", "echo", `{}`),
+	}}
+	agent, err := New(Config{Provider: model, Tools: tools.NewRegistry(echoTool{}), MaxTurns: 1, WorkDir: t.TempDir()}, "go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var endErr error
+	for event := range agent.Run(context.Background()) {
+		if end, ok := event.(AgentEnd); ok {
+			endErr = end.Error
+		}
+	}
+	if !errors.Is(endErr, ErrMaxTurnsReached) {
+		t.Fatalf("expected ErrMaxTurnsReached, got %v", endErr)
+	}
+}
+
+func TestLoopDetectionHooksAndTraceRecording(t *testing.T) {
+	var traceBuf bytes.Buffer
+	var beforeModelTurns []int
+	var afterCalls []string
+	blockedCalled := false
+	reg := tools.NewRegistry(
+		echoTool{},
+		&flagTool{name: "blocked_tool", onRun: func() (string, error) {
+			blockedCalled = true
+			return "should not run", nil
+		}},
+	)
+	model := &scripted{messages: []llm.Message{
+		toolMessage("c1", "echo", `{"x": 1}`),
+		toolMessage("c2", "echo", `{"x":1}`),
+		toolMessage("c3", "blocked_tool", `{}`),
+		{Content: []llm.ContentBlock{{Type: llm.BlockText, Text: "finished"}}, StopReason: llm.StopStop},
+	}}
+	agent, err := New(Config{
+		Provider:             model,
+		Tools:                reg,
+		WorkDir:              t.TempDir(),
+		MaxRepeatedToolCalls: 2,
+		TraceWriter:          &traceBuf,
+		Hooks: Hooks{
+			BeforeModelCall: func(_ context.Context, turn int, _ *llm.Request) {
+				beforeModelTurns = append(beforeModelTurns, turn)
+			},
+			BeforeToolCall: func(_ context.Context, call tools.ToolCall) error {
+				if call.Name == "blocked_tool" {
+					return errors.New("denied by policy hook")
+				}
+				return nil
+			},
+			AfterToolCall: func(_ context.Context, call tools.ToolCall, _ tools.ToolResult, _ time.Duration) {
+				afterCalls = append(afterCalls, call.Name)
+			},
+		},
+	}, "start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Close()
+
+	var loopEvent LoopDetected
+	var sawLoop bool
+	var blockedOut string
+	for event := range agent.Run(context.Background()) {
+		switch e := event.(type) {
+		case LoopDetected:
+			sawLoop = true
+			loopEvent = e
+		case ToolEnd:
+			if e.Name == "blocked_tool" {
+				blockedOut = e.Output
+			}
+		}
+	}
+	if !sawLoop || loopEvent.Tool != "echo" || loopEvent.Count != 2 {
+		t.Fatalf("loop event = %v %#v", sawLoop, loopEvent)
+	}
+	if blockedCalled || !strings.Contains(blockedOut, "denied by policy hook") {
+		t.Fatalf("BeforeToolCall hook failed: called=%v out=%q", blockedCalled, blockedOut)
+	}
+	if len(beforeModelTurns) != 4 || len(afterCalls) != 3 {
+		t.Fatalf("hooks counts: beforeModel=%v afterTool=%v", beforeModelTurns, afterCalls)
+	}
+	sawSteer := false
+	for _, turn := range agent.History() {
+		if turn.Role == llm.RoleUser && strings.Contains(turn.Text(), "[loop detector]") {
+			sawSteer = true
+		}
+	}
+	if !sawSteer {
+		t.Fatal("expected loop detector steering turn in history")
+	}
+	lines := strings.Split(strings.TrimSpace(traceBuf.String()), "\n")
+	if len(lines) < 5 {
+		t.Fatalf("expected JSONL trace lines, got %d:\n%s", len(lines), traceBuf.String())
+	}
+	foundLoopLine := false
+	for _, line := range lines {
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("invalid JSONL trace line %q: %v", line, err)
+		}
+		if rec["type"] == "loop_detected" {
+			foundLoopLine = true
+		}
+	}
+	if !foundLoopLine {
+		t.Fatalf("trace missing loop_detected record:\n%s", traceBuf.String())
 	}
 }
 

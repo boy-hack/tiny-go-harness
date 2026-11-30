@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,10 @@ const (
 	defaultMaxConcurrentTools = 10
 )
 
+// ErrMaxTurnsReached is returned (wrapped with turn details) when an agent
+// exhausts its MaxTurns budget without completing.
+var ErrMaxTurnsReached = errors.New("harness: max turns reached")
+
 // Config defines an agent's model, environment, and execution limits.
 type Config struct {
 	Provider llm.Provider
@@ -46,9 +51,15 @@ type Config struct {
 	// ContextWindow overrides the provider's context window when positive.
 	ContextWindow int
 	MaxTurns      int
+	// TurnTimeout limits a single model streaming call. Zero uses the 600s default.
+	TurnTimeout time.Duration
 	// MaxConcurrentTools limits simultaneous tool calls within one turn.
 	// Zero uses the default of 10.
 	MaxConcurrentTools int
+	// MaxRepeatedToolCalls triggers a self-correction steering hint when the
+	// exact same tool call (name + arguments) is repeated this many times.
+	// Zero uses the default of 3; negative disables loop detection.
+	MaxRepeatedToolCalls int
 	// DisableAgentTool removes the built-in "agent" subagent tool. Set it when
 	// the run must not delegate to nested agents (for example a DAG scheduler
 	// that owns the graph as the source of truth).
@@ -58,6 +69,13 @@ type Config struct {
 	// state machine; GoalTokenBudget seeds a new objective (0 = unlimited).
 	Goal            *goal.Controller
 	GoalTokenBudget int64
+	// Hooks intercepts model calls and tool executions.
+	Hooks Hooks
+	// TracePath writes a JSONL event trace to disk when non-empty.
+	TracePath string
+	// TraceWriter writes a JSONL event trace to an io.Writer when non-nil
+	// (takes precedence over TracePath).
+	TraceWriter io.Writer
 }
 
 type Turn struct {
@@ -72,6 +90,7 @@ type Turn struct {
 type Agent struct {
 	cfg        *Config
 	compact    compaction.Algorithm
+	trace      *traceSink
 	mu         sync.Mutex
 	usage      llm.Usage
 	lastPrompt int
@@ -99,13 +118,23 @@ func New(cfg Config, userPrompt string) (*Agent, error) {
 	if cfg.MaxTurns == 0 {
 		cfg.MaxTurns = maxTurns
 	}
+	if cfg.TurnTimeout <= 0 {
+		cfg.TurnTimeout = defaultTimeout
+	}
 	if cfg.MaxConcurrentTools == 0 {
 		cfg.MaxConcurrentTools = defaultMaxConcurrentTools
 	}
 	if cfg.MaxConcurrentTools < 0 {
 		return nil, errors.New("harness max concurrent tools must be positive")
 	}
+	if cfg.MaxRepeatedToolCalls == 0 {
+		cfg.MaxRepeatedToolCalls = defaultMaxRepeatedToolCalls
+	}
 	algo, err := compaction.Open(cfg.Compaction)
+	if err != nil {
+		return nil, err
+	}
+	trace, err := newTraceSink(cfg.TracePath, cfg.TraceWriter)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +154,7 @@ func New(cfg Config, userPrompt string) (*Agent, error) {
 	if cfg.ExtraInstructions != "" {
 		role.Instruction += "\n\n" + cfg.ExtraInstructions
 	}
-	agent := &Agent{cfg: &cfg, compact: algo, userPrompt: userPrompt, goalPrompt: userPrompt}
+	agent := &Agent{cfg: &cfg, compact: algo, trace: trace, userPrompt: userPrompt, goalPrompt: userPrompt}
 
 	if cfg.Skills != nil {
 		cfg.Tools.Register(tools.NewReadSkillTool(cfg.Skills))
@@ -135,6 +164,7 @@ func New(cfg Config, userPrompt string) (*Agent, error) {
 	}
 
 	if err := attachMCP(context.Background(), cfg.Tools, cfg.Servers); err != nil {
+		_ = trace.Close()
 		return nil, err
 	}
 
@@ -149,6 +179,7 @@ func New(cfg Config, userPrompt string) (*Agent, error) {
 		})
 		if err != nil {
 			_ = closeMCP(cfg.Servers)
+			_ = trace.Close()
 			return nil, err
 		}
 		agent.history = []llm.Turn{textTurn(llm.RoleSystem, system)}
@@ -165,7 +196,7 @@ func (a *Agent) SetHistory(turns []llm.Turn) {
 
 // Close closes configured MCP clients.
 func (a *Agent) Close() error {
-	return closeMCP(a.cfg.Servers)
+	return errors.Join(closeMCP(a.cfg.Servers), a.trace.Close())
 }
 
 // History returns a copy of the current transcript.
@@ -219,33 +250,34 @@ func (a *Agent) Run(ctx context.Context) <-chan Event {
 }
 
 func (a *Agent) run(ctx context.Context, out chan<- Event) {
-	send(ctx, out, AgentStart{})
+	a.emit(ctx, out, AgentStart{})
 	var err error
 	recovered := false
 	var final llm.Message
+	loops := newLoopTracker(a.cfg.MaxRepeatedToolCalls)
 
 	if a.cfg.Goal != nil {
 		objective, prepareErr := a.cfg.Goal.Prepare(ctx, a.goalPrompt, a.cfg.GoalTokenBudget)
 		if prepareErr != nil {
-			send(ctx, out, AgentEnd{Messages: a.History(), Cost: a.Stats(), Error: prepareErr})
+			a.emit(ctx, out, AgentEnd{Messages: a.History(), Cost: a.Stats(), Error: prepareErr})
 			return
 		}
-		send(ctx, out, GoalUpdate{Status: objective.Status, Snapshot: a.cfg.Goal.Snapshot()})
+		a.emit(ctx, out, GoalUpdate{Status: objective.Status, Snapshot: a.cfg.Goal.Snapshot()})
 		switch objective.Status {
 		case goal.StatusComplete:
-			send(ctx, out, GoalCompleted{Snapshot: a.cfg.Goal.Snapshot()})
-			send(ctx, out, FinalResponse{})
-			send(ctx, out, AgentEnd{Messages: a.History(), Cost: a.Stats()})
+			a.emit(ctx, out, GoalCompleted{Snapshot: a.cfg.Goal.Snapshot()})
+			a.emit(ctx, out, FinalResponse{})
+			a.emit(ctx, out, AgentEnd{Messages: a.History(), Cost: a.Stats()})
 			return
 		case goal.StatusBlocked:
-			send(ctx, out, GoalBlocked{Failure: objective.LastFailure, Snapshot: a.cfg.Goal.Snapshot()})
-			send(ctx, out, FinalResponse{})
-			send(ctx, out, AgentEnd{Messages: a.History(), Cost: a.Stats()})
+			a.emit(ctx, out, GoalBlocked{Failure: objective.LastFailure, Snapshot: a.cfg.Goal.Snapshot()})
+			a.emit(ctx, out, FinalResponse{})
+			a.emit(ctx, out, AgentEnd{Messages: a.History(), Cost: a.Stats()})
 			return
 		case goal.StatusPaused:
-			send(ctx, out, GoalPaused{Reason: objective.PauseReason, Snapshot: a.cfg.Goal.Snapshot()})
-			send(ctx, out, FinalResponse{})
-			send(ctx, out, AgentEnd{Messages: a.History(), Cost: a.Stats()})
+			a.emit(ctx, out, GoalPaused{Reason: objective.PauseReason, Snapshot: a.cfg.Goal.Snapshot()})
+			a.emit(ctx, out, FinalResponse{})
+			a.emit(ctx, out, AgentEnd{Messages: a.History(), Cost: a.Stats()})
 			return
 		}
 	}
@@ -258,18 +290,18 @@ loop:
 		}
 		if a.cfg.Goal != nil {
 			if a.cfg.Goal.OverBudget() {
-				send(ctx, out, GoalBudgetExhausted{Budget: a.cfg.Goal.Budget(), Used: a.cfg.Goal.TokensUsed(), Snapshot: a.cfg.Goal.Snapshot()})
+				a.emit(ctx, out, GoalBudgetExhausted{Budget: a.cfg.Goal.Budget(), Used: a.cfg.Goal.TokensUsed(), Snapshot: a.cfg.Goal.Snapshot()})
 				err = goal.ErrBudgetExhausted
 				break loop
 			}
 			if a.cfg.Goal.Status() == goal.StatusPaused {
-				send(ctx, out, GoalPaused{Reason: a.cfg.Goal.PauseReason(), Snapshot: a.cfg.Goal.Snapshot()})
+				a.emit(ctx, out, GoalPaused{Reason: a.cfg.Goal.PauseReason(), Snapshot: a.cfg.Goal.Snapshot()})
 				break loop
 			}
 		}
-		send(ctx, out, TurnStart{Index: turn})
+		a.emit(ctx, out, TurnStart{Index: turn})
 		a.prepare(ctx, out)
-		msg, streamErr := a.stream(ctx, out)
+		msg, streamErr := a.stream(ctx, out, turn)
 		if streamErr != nil {
 			if !recovered && compaction.Overflow(streamErr) && a.compactHistory(ctx, out, true) {
 				recovered = true
@@ -280,16 +312,16 @@ loop:
 		}
 		assistant := llm.Turn{Role: llm.RoleAssistant, Content: append([]llm.ContentBlock(nil), msg.Content...)}
 		a.append(assistant)
-		send(ctx, out, MessageEnd{Message: msg})
+		a.emit(ctx, out, MessageEnd{Message: msg})
 		if msg.StopReason == llm.StopError || msg.StopReason == llm.StopAborted {
 			err = errors.New(firstText(msg.Error, string(msg.StopReason)))
-			send(ctx, out, TurnEnd{Message: msg})
+			a.emit(ctx, out, TurnEnd{Message: msg})
 			break
 		}
 		calls := msg.ToolCalls()
 		if len(calls) == 0 {
 			final = msg
-			send(ctx, out, TurnEnd{Message: msg})
+			a.emit(ctx, out, TurnEnd{Message: msg})
 			if a.cfg.Goal != nil {
 				var terminal bool
 				terminal, err = a.finishGoal(ctx, out, turn, msg)
@@ -297,7 +329,7 @@ loop:
 					break
 				}
 				if turn == a.cfg.MaxTurns {
-					err = fmt.Errorf("goal not achieved within %d turns", a.cfg.MaxTurns)
+					err = fmt.Errorf("%w: goal not achieved within %d turns", ErrMaxTurnsReached, a.cfg.MaxTurns)
 					break
 				}
 				continue
@@ -308,24 +340,31 @@ loop:
 			continue
 		}
 		if turn == a.cfg.MaxTurns {
-			err = fmt.Errorf("reached %d turns", a.cfg.MaxTurns)
+			err = fmt.Errorf("%w: reached %d turns", ErrMaxTurnsReached, a.cfg.MaxTurns)
 			break
 		}
 		results := a.execute(ctx, out, calls, msg.StopReason == llm.StopLength)
 		a.append(results...)
-		send(ctx, out, TurnEnd{Message: msg, Results: results})
+		for _, call := range calls {
+			if count, triggered := loops.Observe(call); triggered {
+				a.emit(ctx, out, LoopDetected{Tool: call.Name, Args: string(call.Arguments), Count: count})
+				a.Steer(fmt.Sprintf("[loop detector]: You have called %s with identical arguments %d times. Stop repeating this call and try a different approach or conclude with your findings.", call.Name, count))
+				break
+			}
+		}
+		a.emit(ctx, out, TurnEnd{Message: msg, Results: results})
 		a.drain(true)
 	}
-	send(ctx, out, FinalResponse{Message: final, Text: final.Text()})
-	send(ctx, out, AgentEnd{Messages: a.History(), Cost: a.Stats(), Error: err})
+	a.emit(ctx, out, FinalResponse{Message: final, Text: final.Text()})
+	a.emit(ctx, out, AgentEnd{Messages: a.History(), Cost: a.Stats(), Error: err})
 }
 
 func (a *Agent) prepare(ctx context.Context, out chan<- Event) {
 	a.compactHistory(ctx, out, false)
 }
 
-func (a *Agent) stream(ctx context.Context, out chan<- Event) (llm.Message, error) {
-	callCtx, cancel := context.WithTimeout(ctx, defaultTimeout)
+func (a *Agent) stream(ctx context.Context, out chan<- Event, turn int) (llm.Message, error) {
+	callCtx, cancel := context.WithTimeout(ctx, a.cfg.TurnTimeout)
 	defer cancel()
 	a.mu.Lock()
 	req := llm.Request{
@@ -335,8 +374,11 @@ func (a *Agent) stream(ctx context.Context, out chan<- Event) (llm.Message, erro
 	}
 	provider := a.cfg.Provider
 	a.mu.Unlock()
-	req.OnRetry = retryObserver(ctx, out)
-	send(ctx, out, MessageStart{Message: llm.Turn{Role: llm.RoleAssistant}})
+	if a.cfg.Hooks.BeforeModelCall != nil {
+		a.cfg.Hooks.BeforeModelCall(callCtx, turn, &req)
+	}
+	req.OnRetry = a.retryObserver(ctx, out)
+	a.emit(ctx, out, MessageStart{Message: llm.Turn{Role: llm.RoleAssistant}})
 	var msg llm.Message
 	var saw bool
 	for event, err := range provider.Stream(callCtx, req) {
@@ -352,7 +394,7 @@ func (a *Agent) stream(ctx context.Context, out chan<- Event) (llm.Message, erro
 			}
 			continue
 		}
-		send(ctx, out, MessageUpdate{Delta: event})
+		a.emit(ctx, out, MessageUpdate{Delta: event})
 	}
 	if !saw {
 		return llm.Message{}, errors.New("provider stream ended without a message")
@@ -412,7 +454,7 @@ func (a *Agent) finishGoal(ctx context.Context, out chan<- Event, turn int, msg 
 	snapshot := a.cfg.Goal.Snapshot()
 	switch decision.Action {
 	case goal.ActionContinue:
-		send(ctx, out, GoalContinuation{
+		a.emit(ctx, out, GoalContinuation{
 			Status:   goal.StatusActive,
 			Feedback: decision.Feedback,
 			Failure:  decision.FailureKey,
@@ -423,16 +465,16 @@ func (a *Agent) finishGoal(ctx context.Context, out chan<- Event, turn int, msg 
 		}
 		return false, nil
 	case goal.ActionComplete:
-		send(ctx, out, GoalCompleted{Evidence: decision.Evidence, Snapshot: snapshot})
+		a.emit(ctx, out, GoalCompleted{Evidence: decision.Evidence, Snapshot: snapshot})
 		return true, nil
 	case goal.ActionPause:
-		send(ctx, out, GoalPaused{Reason: a.cfg.Goal.PauseReason(), Snapshot: snapshot})
+		a.emit(ctx, out, GoalPaused{Reason: a.cfg.Goal.PauseReason(), Snapshot: snapshot})
 		return true, nil
 	case goal.ActionBlocked:
-		send(ctx, out, GoalBlocked{Failure: decision.FailureKey, Snapshot: snapshot})
+		a.emit(ctx, out, GoalBlocked{Failure: decision.FailureKey, Snapshot: snapshot})
 		return true, goal.ErrBlocked
 	case goal.ActionBudgetExhausted:
-		send(ctx, out, GoalBudgetExhausted{Budget: a.cfg.Goal.Budget(), Used: a.cfg.Goal.TokensUsed(), Snapshot: snapshot})
+		a.emit(ctx, out, GoalBudgetExhausted{Budget: a.cfg.Goal.Budget(), Used: a.cfg.Goal.TokensUsed(), Snapshot: snapshot})
 		return true, goal.ErrBudgetExhausted
 	default:
 		return true, fmt.Errorf("goal: unknown decision action %q", decision.Action)
@@ -464,12 +506,24 @@ func (a *Agent) execute(ctx context.Context, out chan<- Event, calls []tools.Too
 			for index := range jobs {
 				call := calls[index]
 				started := time.Now()
-				send(ctx, out, ToolStart{ID: call.ID, Name: call.Name, Args: string(call.Arguments)})
-				result := a.cfg.Tools.Execute(ctx, call)
+				a.emit(ctx, out, ToolStart{ID: call.ID, Name: call.Name, Args: string(call.Arguments)})
+				var result tools.ToolResult
+				if a.cfg.Hooks.BeforeToolCall != nil {
+					if hookErr := a.cfg.Hooks.BeforeToolCall(ctx, call); hookErr != nil {
+						result = tools.ToolResult{ToolCallID: call.ID, Output: hookErr.Error(), IsError: true}
+					}
+				}
+				if result.ToolCallID == "" && !result.IsError {
+					result = a.cfg.Tools.Execute(ctx, call)
+				}
 				if result.IsError {
 					result.Output = recoveryHint(call.Name, result.Output)
 				}
-				send(ctx, out, ToolEnd{ID: call.ID, Name: call.Name, Output: result.Output, IsError: result.IsError, Duration: time.Since(started).Milliseconds()})
+				elapsed := time.Since(started)
+				if a.cfg.Hooks.AfterToolCall != nil {
+					a.cfg.Hooks.AfterToolCall(ctx, call, result, elapsed)
+				}
+				a.emit(ctx, out, ToolEnd{ID: call.ID, Name: call.Name, Output: result.Output, IsError: result.IsError, Duration: elapsed.Milliseconds()})
 				results[index] = toolResult(call.ID, result.Output, result.IsError)
 			}
 		}()
@@ -494,7 +548,7 @@ func (a *Agent) compactHistory(ctx context.Context, out chan<- Event, overflow b
 		OnStart: func(tokens int) {
 			if !started {
 				started = true
-				send(ctx, out, CompactStart{Tokens: tokens})
+				a.emit(ctx, out, CompactStart{Tokens: tokens})
 			}
 		},
 	})
@@ -506,17 +560,19 @@ func (a *Agent) compactHistory(ctx context.Context, out chan<- Event, overflow b
 	a.lastPrompt = 0
 	a.mu.Unlock()
 	if !started {
-		send(ctx, out, CompactStart{Tokens: compaction.Tokens(history)})
+		a.emit(ctx, out, CompactStart{Tokens: compaction.Tokens(history)})
 	}
-	send(ctx, out, CompactEnd{Summary: result.Summary, Kept: len(result.History)})
+	a.emit(ctx, out, CompactEnd{Summary: result.Summary, Kept: len(result.History)})
 	return true
 }
 
 func (a *Agent) summarize(ctx context.Context, system, user string, maxTokens int) (string, string, error) {
-	msg, err := a.cfg.Provider.Complete(ctx, llm.Request{
+	callCtx, cancel := context.WithTimeout(ctx, a.cfg.TurnTimeout)
+	defer cancel()
+	msg, err := a.cfg.Provider.Complete(callCtx, llm.Request{
 		Messages:  []llm.Turn{textTurn(llm.RoleSystem, system), textTurn(llm.RoleUser, user)},
 		MaxTokens: maxTokens,
-		OnRetry:   retryObserver(ctx, retryEvents(ctx)),
+		OnRetry:   a.retryObserver(ctx, retryEvents(ctx)),
 	})
 	if err != nil {
 		return "", "", err
@@ -531,15 +587,20 @@ func retryEvents(ctx context.Context) chan<- Event {
 	return out
 }
 
-func retryObserver(ctx context.Context, out chan<- Event) func(llm.RetryInfo) {
+func (a *Agent) retryObserver(ctx context.Context, out chan<- Event) func(llm.RetryInfo) {
 	return func(info llm.RetryInfo) {
 		if out != nil {
-			send(ctx, out, LLMRetry{
+			a.emit(ctx, out, LLMRetry{
 				Provider: info.Provider, Attempt: info.Attempt, Max: info.Max,
 				Delay: info.Delay, Error: info.Error, Status: info.Status,
 			})
 		}
 	}
+}
+
+func (a *Agent) emit(ctx context.Context, out chan<- Event, event Event) {
+	a.trace.Record(event)
+	send(ctx, out, event)
 }
 
 func (a *Agent) drain(steering bool) bool {

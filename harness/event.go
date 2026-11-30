@@ -95,6 +95,16 @@ type CompactEnd struct {
 
 func (CompactEnd) event() {}
 
+// LoopDetected reports that the model repeated the same tool call multiple
+// times and the harness injected a self-correction hint.
+type LoopDetected struct {
+	Tool  string
+	Args  string
+	Count int
+}
+
+func (LoopDetected) event() {}
+
 // GoalUpdate reports the objective status at the start of a goal-driven run.
 type GoalUpdate struct {
 	Status   goal.Status

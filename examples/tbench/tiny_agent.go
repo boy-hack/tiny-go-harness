@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -82,9 +83,7 @@ func main() {
 	// not a process failure. Terminal-Bench grades filesystem artifacts via its
 	// own verifier, so surface it as a non-zero exit only for hard failures such
 	// as provider or setup errors.
-	softErr := runErr != nil &&
-		(strings.HasPrefix(runErr.Error(), "reached ") ||
-			strings.HasPrefix(runErr.Error(), "goal not achieved"))
+	softErr := errors.Is(runErr, harness.ErrMaxTurnsReached)
 
 	var output strings.Builder
 	if runErr != nil {
