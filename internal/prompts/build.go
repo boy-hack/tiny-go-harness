@@ -1,7 +1,7 @@
 package prompts
 
 import (
-	"encoding/json"
+	"sort"
 	"strings"
 
 	"github.com/boy-hack/tiny-go-harness/harness/skills"
@@ -13,30 +13,23 @@ func BuildSystemPrompt(in Input) (string, error) {
 	buf := strings.Builder{}
 	buf.WriteString(in.Role.Description)
 	buf.WriteByte('\n')
-	buf.WriteString(renderTools(in.Tools))
+	buf.WriteString(renderTools(in.Tools, in.Role.Tools))
 	buf.WriteString(renderSkills(in.Skills))
 	buf.WriteString("## instruction\n" + in.Role.Instruction + "\n")
 	buf.WriteString("## current work directory\n<cwd>" + in.Cwd + "</cwd>")
 	return strings.TrimSpace(buf.String()), nil
 }
 
-func schemaText(schema map[string]any) string {
-	if len(schema) == 0 {
-		return ""
-	}
-	data, err := json.Marshal(schema)
-	if err != nil {
-		return ""
-	}
-	return string(data)
-}
-
-func renderTools(available []tools.Tool) string {
+func renderTools(available []tools.Tool, preferredOrder []string) string {
 	if len(available) == 0 {
 		return ""
 	}
 	registered := map[string]tools.Tool{}
+	var remaining []string
 	for _, tool := range available {
+		if _, exists := registered[tool.Name]; !exists {
+			remaining = append(remaining, tool.Name)
+		}
 		registered[tool.Name] = tool
 	}
 	seen := map[string]bool{}
@@ -53,14 +46,23 @@ func renderTools(available []tools.Tool) string {
 		seen[name] = true
 		b.WriteString("- ")
 		b.WriteString(name)
-		b.WriteString(":")
 		if description := strings.TrimSpace(tool.Description); description != "" {
+			b.WriteString(": ")
 			b.WriteString(description)
-			b.WriteByte('\n')
 		}
-
+		b.WriteByte('\n')
 	}
-	for name, _ := range registered {
+	for _, name := range preferredOrder {
+		write(name)
+	}
+	var extras []string
+	for _, name := range remaining {
+		if !seen[name] {
+			extras = append(extras, name)
+		}
+	}
+	sort.Strings(extras)
+	for _, name := range extras {
 		write(name)
 	}
 	b.WriteString("</tools>")

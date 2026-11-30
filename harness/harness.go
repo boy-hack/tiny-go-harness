@@ -369,8 +369,9 @@ func (a *Agent) recordModel(msg llm.Message) {
 }
 
 // requestMessages returns the transcript for one model call. When a goal is
-// enabled, a fresh snapshot is injected after the system prompt so compaction
-// cannot drop the objective. Callers must hold a.mu.
+// enabled, a fresh snapshot is appended at the tail so compaction cannot drop
+// the objective and dynamic counters (such as tokens used) do not invalidate
+// the prompt KV-cache prefix. Callers must hold a.mu.
 func (a *Agent) requestMessages() []llm.Turn {
 	messages := append([]llm.Turn(nil), a.history...)
 	if a.cfg.Goal == nil {
@@ -380,11 +381,7 @@ func (a *Agent) requestMessages() []llm.Turn {
 	if snapshot == "" {
 		return messages
 	}
-	goalTurn := textTurn(llm.RoleSystem, snapshot)
-	if len(messages) > 0 && messages[0].Role == llm.RoleSystem {
-		return append(messages[:1], append([]llm.Turn{goalTurn}, messages[1:]...)...)
-	}
-	return append([]llm.Turn{goalTurn}, messages...)
+	return append(messages, textTurn(llm.RoleUser, snapshot))
 }
 
 // finishGoal evaluates a candidate final answer against the goal. It returns

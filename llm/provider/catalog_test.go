@@ -95,7 +95,16 @@ func TestSystemMessageReachesProviderPayload(t *testing.T) {
 		{"anthropic", func() ([]byte, error) {
 			return anthropicCodec{}.body(NewAnthropicProvider("", "key", "model").settings(), request, false)
 		}, func(payload map[string]any) bool {
-			return payload["system"] == "first\n\nsecond" && len(payload["messages"].([]any)) == 1
+			blocks, ok := payload["system"].([]any)
+			if !ok || len(blocks) != 1 {
+				return false
+			}
+			block, ok := blocks[0].(map[string]any)
+			if !ok {
+				return false
+			}
+			cc, ok := block["cache_control"].(map[string]any)
+			return ok && cc["type"] == "ephemeral" && block["text"] == "first\n\nsecond" && len(payload["messages"].([]any)) == 1
 		}},
 		{"gemini", func() ([]byte, error) {
 			return googleCodec{}.body(NewGeminiProvider("", "key", "model").settings(), request, false)

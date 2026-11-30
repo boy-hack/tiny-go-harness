@@ -36,3 +36,18 @@ func TestBuildSystemPrompt(t *testing.T) {
 	}
 	t.Log(buf)
 }
+
+func TestRenderToolsIsDeterministic(t *testing.T) {
+	input := []tools.Tool{
+		{Name: "zeta", Description: "z"},
+		{Name: "alpha", Description: "a"},
+		{Name: "read_file", Description: "r"},
+		{Name: "edit_file", Description: "e"},
+	}
+	first := renderTools(input, []string{"read_file", "edit_file"})
+	for i := 0; i < 30; i++ {
+		if got := renderTools(input, []string{"read_file", "edit_file"}); got != first {
+			t.Fatalf("non-deterministic tool rendering:\nwant:\n%s\ngot:\n%s", first, got)
+		}
+	}
+}

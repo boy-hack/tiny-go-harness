@@ -105,8 +105,9 @@ func TestRunGoalInjectsSnapshotEveryRequest(t *testing.T) {
 		t.Fatal("no requests recorded")
 	}
 	messages := model.requests[0].Messages
-	if len(messages) < 2 || messages[1].Role != llm.RoleSystem || !strings.Contains(messages[1].Text(), "## Goal") {
-		t.Fatalf("snapshot not injected: %#v", messages)
+	last := messages[len(messages)-1]
+	if len(messages) < 2 || last.Role != llm.RoleUser || !strings.Contains(last.Text(), "## Goal") {
+		t.Fatalf("snapshot not appended at tail: %#v", messages)
 	}
 }
 

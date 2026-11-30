@@ -100,13 +100,19 @@ func (anthropicCodec) headers(cfg transport.Settings) map[string]string {
 
 func (anthropicCodec) body(cfg transport.Settings, req llm.Request, stream bool) ([]byte, error) {
 	maxTokens := outputTokens(cfg.MaxTokens, req.MaxTokens)
+	messages := anthropicMessages(cfg, req)
+	markAnthropicCache(messages)
 	payload := map[string]any{
 		"model":      cfg.Model,
 		"max_tokens": maxTokens,
-		"messages":   anthropicMessages(cfg, req),
+		"messages":   messages,
 	}
 	if system := systemText(req.Messages); system != "" {
-		payload["system"] = system
+		payload["system"] = []any{map[string]any{
+			"type":          "text",
+			"text":          system,
+			"cache_control": map[string]any{"type": "ephemeral"},
+		}}
 	}
 	if len(req.Tools) > 0 {
 		payload["tools"] = anthropicTools(req.Tools)
@@ -259,14 +265,37 @@ func anthropicImage(mediaType string, data []byte) map[string]any {
 
 func anthropicTools(tools []tools.Tool) []any {
 	out := make([]any, 0, len(tools))
-	for _, tool := range tools {
-		out = append(out, map[string]any{
+	for i, tool := range tools {
+		item := map[string]any{
 			"name":         tool.Name,
 			"description":  tool.Description,
 			"input_schema": transport.ToolSchema(tool),
-		})
+		}
+		if i == len(tools)-1 {
+			item["cache_control"] = map[string]any{"type": "ephemeral"}
+		}
+		out = append(out, item)
 	}
 	return out
+}
+
+func markAnthropicCache(messages []any) {
+	if len(messages) == 0 {
+		return
+	}
+	last, ok := messages[len(messages)-1].(map[string]any)
+	if !ok {
+		return
+	}
+	blocks, ok := last["content"].([]any)
+	if !ok || len(blocks) == 0 {
+		return
+	}
+	block, ok := blocks[len(blocks)-1].(map[string]any)
+	if !ok {
+		return
+	}
+	block["cache_control"] = map[string]any{"type": "ephemeral"}
 }
 
 func (anthropicCodec) parseComplete(body []byte) (llm.Message, error) {
