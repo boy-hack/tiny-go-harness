@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/BurntSushi/toml"
 	"github.com/boy-hack/tiny-go-harness/harness/skills"
 	"github.com/boy-hack/tiny-go-harness/tools"
 )
@@ -15,11 +16,11 @@ var files embed.FS
 // Role is one roles/<name>.toml file. The file name, not this Name field, is
 // the identity used to load it.
 type Role struct {
-	Name        string
-	Description string
-	Instruction string
-	Rules       string
-	Tools       []string
+	Name        string   `toml:"name"`
+	Description string   `toml:"description"`
+	Instruction string   `toml:"instruction"`
+	Rules       string   `toml:"rules"`
+	Tools       []string `toml:"tools"`
 }
 
 // Input is everything Build folds into the system prompt.
@@ -51,29 +52,13 @@ func LoadRole(name string) (Role, error) {
 }
 
 func parseRole(data []byte) (Role, error) {
-	fields, err := parseTOML(string(data))
+	var role Role
+	meta, err := toml.Decode(string(data), &role)
 	if err != nil {
 		return Role{}, err
 	}
-	var role Role
-	for key, value := range fields {
-		switch key {
-		case "name":
-			role.Name, err = value.string()
-		case "description":
-			role.Description, err = value.string()
-		case "instruction":
-			role.Instruction, err = value.string()
-		case "rules":
-			role.Rules, err = value.string()
-		case "tools":
-			role.Tools, err = value.strings()
-		default:
-			err = fmt.Errorf("unknown field %q", key)
-		}
-		if err != nil {
-			return Role{}, err
-		}
+	if undecoded := meta.Undecoded(); len(undecoded) > 0 {
+		return Role{}, fmt.Errorf("unknown field %q", undecoded[0].String())
 	}
 	return role, nil
 }
