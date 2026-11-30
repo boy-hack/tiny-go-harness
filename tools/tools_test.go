@@ -92,6 +92,100 @@ func TestEditRejectsEmptyOldText(t *testing.T) {
 	}
 }
 
+func TestEditPreservesPythonIndentationOnFuzzyMatch(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "app.py")
+	src := "def run(flag):\n    if flag:\n        return 1\n    return 0\n"
+	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tool := NewEditFileTool(root)
+	out, err := tool.Execute(context.Background(), []byte(`{
+		"path": "app.py",
+		"old_text": "if flag:\n    return 1",
+		"new_text": "if flag:\n    value = 2\n    return value"
+	}`))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(out, "L2-L4") {
+		t.Fatalf("expected changed line span in output, got %q", out)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "def run(flag):\n    if flag:\n        value = 2\n        return value\n    return 0\n"
+	if string(got) != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", string(got), want)
+	}
+}
+
+func TestEditRejectsMismatchedRelativeIndentation(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "app.py")
+	src := "def run():\n    if a:\n        x = 1\n    y = 2\n"
+	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tool := NewEditFileTool(root)
+	_, err := tool.Execute(context.Background(), []byte(`{
+		"path": "app.py",
+		"old_text": "if a:\n    x = 1\n    y = 2",
+		"new_text": "if a:\n    x = 9\n    y = 2"
+	}`))
+	if err == nil || !strings.Contains(err.Error(), "indentation") {
+		t.Fatalf("expected indentation mismatch error, got %v", err)
+	}
+	got, _ := os.ReadFile(path)
+	if string(got) != src {
+		t.Fatalf("file should be unchanged, got:\n%s", string(got))
+	}
+}
+
+func TestEditMultiHunkAtomicSuccessAndRollback(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "multi.txt")
+	src := "alpha = 1\r\nbeta = 2\r\ngamma = 3\r\n"
+	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tool := NewEditFileTool(root)
+	_, err := tool.Execute(context.Background(), []byte(`{
+		"path": "multi.txt",
+		"edits": [
+			{"old_text": "alpha = 1", "new_text": "alpha = 10"},
+			{"old_text": "missing = 9", "new_text": "missing = 90"}
+		]
+	}`))
+	if err == nil || !strings.Contains(err.Error(), "no changes written") {
+		t.Fatalf("expected atomic rollback error, got %v", err)
+	}
+	got, _ := os.ReadFile(path)
+	if string(got) != src {
+		t.Fatalf("failed multi-edit modified file: %q", string(got))
+	}
+
+	out, err := tool.Execute(context.Background(), []byte(`{
+		"path": "multi.txt",
+		"edits": [
+			{"old_text": "alpha = 1", "new_text": "alpha = 10"},
+			{"old_text": "gamma = 3", "new_text": "gamma = 30"}
+		]
+	}`))
+	if err != nil {
+		t.Fatalf("multi-edit failed: %v", err)
+	}
+	if !strings.Contains(out, "2 edits") {
+		t.Fatalf("unexpected output: %q", out)
+	}
+	got, _ = os.ReadFile(path)
+	want := "alpha = 10\r\nbeta = 2\r\ngamma = 30\r\n"
+	if string(got) != want {
+		t.Fatalf("got %q, want %q", string(got), want)
+	}
+}
+
 func TestReadFileAllAndInvalidOffset(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("one\ntwo\nthree"), 0o644); err != nil {
