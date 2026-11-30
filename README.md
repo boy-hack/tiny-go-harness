@@ -192,6 +192,37 @@ Choose a compaction strategy with `Config.Compaction`:
 
 Compaction uses the configured provider when a summary is required. Model output defaults and token accounting are not persisted as a session database; the application owns storage and restoration through `History` and `SetHistory`.
 
+## DAG Mode
+
+The `dag` package adds a directed-graph-of-agency run mode where the graph, not
+the conversation, is the source of truth. A run succeeds only when the end node
+is proved by a finding (`prove_end(finding id)`), never when the model merely
+claims it is done.
+
+```go
+runner, err := dag.NewRunner(dag.Config{
+    Provider:     model,
+    Tools:        tools.NewRegistry(tools.Local(workDir)...),
+    WorkDir:      workDir,
+    Goal:         "implement and test the parser",
+    GenerateHTML: true, // live, self-contained graph snapshot
+})
+for event := range runner.Run(context.Background()) {
+    // switch on dag.Seeded, dag.PhaseStarted, dag.GraphUpdated, dag.RunEnd, ...
+}
+```
+
+- Three phases: Bootstrap starts by doing, Execute claims exactly one Sub Goal,
+  and Decide only edits the graph.
+- Graph tools (`record_fact`, `report_finding`, `add_subgoal`, `complete_intent`,
+  `prove_end`, `list_open_intents`, `abandon_intent`, `set_priority`, ...) are
+  the only way to mutate state; per-phase permissions are enforced by the
+  runner.
+- `GenerateHTML` enables a live `graph.html` rewrite on every graph change. Set
+  `Config.HTMLPath` to override the default `<WorkDir>/graph.html`, or register
+  a custom `dag.Handler` via `Runner.AddHandler` to drive your own snapshots.
+- See `examples/dag` for a runnable example.
+
 ## Skills and MCP
 
 Use `skills.NewManager()`, then `AddDir` for a directory of skills or `AddSkill` for one `SKILL.md`. Pass the manager through `Config.Skills`.
@@ -293,12 +324,14 @@ cmd/bench/      Unified benchmark CLI (micro / swebench / tbench)
 cmd/swebench/   Dedicated SWE-bench patch generation CLI
 cmd/perf/       Fresh-process deterministic performance measurements
 examples/claw/  Minimal executable example
+examples/dag/   Directed-graph run mode example
 examples/tbench/ Terminal-Bench Harbor adapter and containerized agent CLI
 eval/           Benchmark runner, metrics, and run helpers
 harness/        Agent loop, events, history, and subagent orchestration
 harness/goal/   Goal controller, judge, and audit store
 harness/mcp/    MCP client and transports
 harness/skills/ Skill discovery and loading
+dag/            Directed-graph run mode, graph store, graph tools, HTML renderer
 llm/            Provider interface and provider-neutral message types
 llm/provider/   Model API implementations
 tools/          Local, MCP, skill, and subagent tool adapters

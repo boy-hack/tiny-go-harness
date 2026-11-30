@@ -49,7 +49,11 @@ type Config struct {
 	// MaxConcurrentTools limits simultaneous tool calls within one turn.
 	// Zero uses the default of 10.
 	MaxConcurrentTools int
-	History            []llm.Turn
+	// DisableAgentTool removes the built-in "agent" subagent tool. Set it when
+	// the run must not delegate to nested agents (for example a DAG scheduler
+	// that owns the graph as the source of truth).
+	DisableAgentTool bool
+	History          []llm.Turn
 	// Goal enables goal-driven execution. The controller owns the objective
 	// state machine; GoalTokenBudget seeds a new objective (0 = unlimited).
 	Goal            *goal.Controller
@@ -124,7 +128,9 @@ func New(cfg Config, userPrompt string) (*Agent, error) {
 	if cfg.Skills != nil {
 		cfg.Tools.Register(tools.NewReadSkillTool(cfg.Skills))
 	}
-	cfg.Tools.Register(tools.NewAgentTool(agent.runAgentTool))
+	if !cfg.DisableAgentTool {
+		cfg.Tools.Register(tools.NewAgentTool(agent.runAgentTool))
+	}
 
 	if err := attachMCP(context.Background(), cfg.Tools, cfg.Servers); err != nil {
 		return nil, err

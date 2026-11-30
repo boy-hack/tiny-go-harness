@@ -13,7 +13,7 @@ import (
 )
 
 func main() {
-	suite := flag.String("suite", "micro", "测试集: micro|swebench|tbench")
+	suite := flag.String("suite", "micro", "测试集: micro|swebench|dag|tbench")
 	model := flag.String("model", eval.DefaultModel, "模型名（OpenAI 兼容端点）")
 	baseURL := flag.String("base-url", eval.DefaultBaseURL, "OpenAI 兼容端点，需包含 /v1")
 	apiKey := flag.String("api-key", eval.DefaultAPIKey, "API Key")
@@ -56,6 +56,27 @@ func main() {
 		if report.Failed > 0 {
 			err = fmt.Errorf("%d 道题未通过", report.Failed)
 		}
+	case "dag":
+		report, path, runErr := eval.RunDAG(ctx, eval.DAGOptions{
+			Model:   *model,
+			BaseURL: *baseURL,
+			APIKey:  *apiKey,
+			Output:  *output,
+			Keep:    *keep,
+		}, eval.DAGHooks{
+			OnBegin:  printDAGBegin,
+			OnStart:  printMicroStart,
+			OnResult: printMicroResult,
+		})
+		if runErr != nil {
+			fmt.Fprintln(os.Stderr, runErr)
+			os.Exit(1)
+		}
+		printMicroSummary(report)
+		fmt.Printf("JSON 报告: %s\n", path)
+		if report.Failed > 0 {
+			err = fmt.Errorf("%d 道题未通过", report.Failed)
+		}
 	case "swebench":
 		report, outputPath, predictionsPath, runErr := eval.RunSwebench(ctx, eval.SwebenchOptions{
 			Model:      *model,
@@ -86,7 +107,7 @@ func main() {
 		printTbenchHelp()
 		return
 	default:
-		fmt.Fprintf(os.Stderr, "未知测试集 %q：可选 micro|swebench|tbench\n", *suite)
+		fmt.Fprintf(os.Stderr, "未知测试集 %q：可选 micro|swebench|dag|tbench\n", *suite)
 		os.Exit(2)
 	}
 	if err != nil {
@@ -97,6 +118,10 @@ func main() {
 
 func printMicroBegin(model string, count int) {
 	fmt.Printf("开始 Benchmark | 模型: %s | 用例: %d\n", model, count)
+}
+
+func printDAGBegin(model string, count int) {
+	fmt.Printf("开始 DAG Benchmark | 模型: %s | 用例: %d\n", model, count)
 }
 
 func printMicroStart(testCase eval.TestCase) {
