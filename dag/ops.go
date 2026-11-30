@@ -17,7 +17,7 @@ const (
 func SeedBegin(store *Store, goal string) *Node {
 	g := strings.TrimSpace(goal)
 	if g == "" {
-		g = "（未填写目标）"
+		g = "(unspecified goal)"
 	}
 	return store.AddNode(KindBegin, StateDone, "system", g, g, 10)
 }
@@ -29,9 +29,9 @@ func SeedEnd(store *Store, expectedResult string) *Node {
 	}
 	hint := strings.TrimSpace(expectedResult)
 	if hint == "" {
-		hint = "终点"
+		hint = "end"
 	}
-	return store.AddNode(KindEnd, StateOpen, "system", "终点", hint, 5)
+	return store.AddNode(KindEnd, StateOpen, "system", "end", hint, 5)
 }
 
 // SeedBootstrap creates the first claimable node under begin.
@@ -39,9 +39,9 @@ func SeedBootstrap(store *Store, beginID string) *Node {
 	for _, n := range store.GetByKind(KindBootstrap) {
 		return n
 	}
-	summary := "开局调研并推进到可交接的 Sub Goal"
-	detail := "自己动手推进；可 add_subgoal 并在本轮执行。能直接完成目标则 prove_end。" +
-		"否则留下 1~3 条可判定的小目标后 complete_intent 自身，交给后续阶段。"
+	summary := "Initial investigation and handoff to decidable Sub Goals"
+	detail := "Start working immediately; you may call add_subgoal and execute in this turn. " +
+		"If the goal is directly provable, call prove_end; otherwise leave 1 to 3 decidable Sub Goals and call complete_intent on yourself."
 	return store.AddBootstrap(summary, detail, beginID, 10)
 }
 
@@ -159,7 +159,7 @@ func FinalizeSuccess(store *Store, reason string) int {
 		store.MarkEndDone()
 	}
 	if reason == "" {
-		reason = "目标已达成，跳过剩余意图"
+		reason = "goal achieved; remaining open intents skipped"
 	}
 	return store.SkipOpenIntents(reason)
 }

@@ -15,7 +15,7 @@ func TestSeedAndClaimBootstrapExclusive(t *testing.T) {
 	begin := SeedBegin(s, "goal")
 	SeedEnd(s, "expected")
 	boot := SeedBootstrap(s, begin.LocalID)
-	sg, err := s.AddSubGoal("定位入口", "", boot.LocalID, "bootstrap", 10)
+	sg, err := s.AddSubGoal("locate entrypoint", "", boot.LocalID, "bootstrap", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,8 +68,8 @@ func TestFactDedupByKey(t *testing.T) {
 	s := NewStore()
 	begin := SeedBegin(s, "g")
 	sg, _ := s.AddSubGoal("step", "", begin.LocalID, "decide", 10)
-	s.AddFactData(FactData{Summary: "creds", Category: FactCredential, Target: "admin"}, sg.LocalID)
-	if !s.HasDuplicateFact(FactData{Summary: "other", Category: FactCredential, Target: "admin"}) {
+	s.AddFactData(FactData{Summary: "config", Category: FactObservation, Target: "config.json"}, sg.LocalID)
+	if !s.HasDuplicateFact(FactData{Summary: "other", Category: FactObservation, Target: "config.json"}) {
 		t.Fatal("same category:target should dedup")
 	}
 }

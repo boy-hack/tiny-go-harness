@@ -85,7 +85,7 @@ func jsonResult(v map[string]any) string {
 func requireID(raw, label string) (string, error) {
 	id := strings.TrimSpace(raw)
 	if id == "" {
-		return "", fmt.Errorf("%s 必填", label)
+		return "", fmt.Errorf("%s is required", label)
 	}
 	return id, nil
 }
@@ -99,10 +99,10 @@ func (t *toolContext) requireWorkParent(raw string) (string, error) {
 	}
 	n := t.store.GetNode(id)
 	if n == nil {
-		return "", fmt.Errorf("意图 %s 不存在", id)
+		return "", fmt.Errorf("intent %s does not exist", id)
 	}
 	if n.Kind == KindBegin || n.Kind == KindEnd {
-		return "", fmt.Errorf("intent_id 不能是 begin/end，请用 finding、subgoal 或 intent")
+		return "", fmt.Errorf("intent_id cannot be begin or end; use a bootstrap, subgoal, intent, or finding id")
 	}
 	return id, nil
 }
@@ -118,11 +118,11 @@ func (t *recordFactTool) Definition() tools.Tool {
 			"summary":         tools.StringSchema("What was confirmed"),
 			"detail":          tools.StringSchema("Supporting detail"),
 			"intent_id":       tools.StringSchema("Current work node id (required)"),
-			"category":        tools.EnumSchema("Fact category", "asset", "endpoint", "credential", "fingerprint", "exclusion", "other"),
+			"category":        tools.EnumSchema("Fact category", FactObservation, FactConstraint, FactHypothesis, FactExclusion, FactArtifact, FactOther),
 			"key":             tools.StringSchema("Stable dedup key"),
-			"target":          tools.StringSchema("Asset, path, or endpoint"),
+			"target":          tools.StringSchema("Subject, file path, or resource"),
 			"exclusion_scope": tools.EnumSchema("For exclusions only", "variant", "path"),
-			"variant":         tools.StringSchema("Payload or variant tried"),
+			"variant":         tools.StringSchema("Approach or variant tried"),
 		}),
 	}
 }
@@ -144,7 +144,7 @@ func (t *recordFactTool) Execute(_ context.Context, args json.RawMessage) (strin
 		return "", fmt.Errorf("invalid arguments: %w", err)
 	}
 	if strings.TrimSpace(in.Summary) == "" {
-		return "", fmt.Errorf("summary 必填")
+		return "", fmt.Errorf("summary is required")
 	}
 	parentID, err := t.ctx.requireWorkParent(in.IntentID)
 	if err != nil {
@@ -216,8 +216,8 @@ func (t *reportFindingTool) Definition() tools.Tool {
 		Name:        t.Name(),
 		Description: "Report a reproducible finding with evidence. The final result goes into a finding.",
 		Parameters: tools.ObjectSchema([]string{"summary", "evidence", "intent_id"}, map[string]tools.Schema{
-			"vulnclass": tools.StringSchema("Finding class"),
-			"severity":  tools.StringSchema("Severity label"),
+			"category":  tools.StringSchema("Finding category"),
+			"kind":      tools.StringSchema("Finding kind or classification"),
 			"summary":   tools.StringSchema("Short summary"),
 			"evidence":  tools.StringSchema("Reproducible evidence"),
 			"intent_id": tools.StringSchema("Current work node id (required)"),
@@ -226,11 +226,11 @@ func (t *reportFindingTool) Definition() tools.Tool {
 }
 
 type reportFindingArgs struct {
-	Vulnclass string `json:"vulnclass"`
-	Severity  string `json:"severity"`
-	Summary   string `json:"summary"`
-	Evidence  string `json:"evidence"`
-	IntentID  string `json:"intent_id"`
+	Category string `json:"category"`
+	Kind     string `json:"kind"`
+	Summary  string `json:"summary"`
+	Evidence string `json:"evidence"`
+	IntentID string `json:"intent_id"`
 }
 
 func (t *reportFindingTool) Execute(_ context.Context, args json.RawMessage) (string, error) {
@@ -239,14 +239,14 @@ func (t *reportFindingTool) Execute(_ context.Context, args json.RawMessage) (st
 		return "", fmt.Errorf("invalid arguments: %w", err)
 	}
 	if strings.TrimSpace(in.Summary) == "" || strings.TrimSpace(in.Evidence) == "" {
-		return "", fmt.Errorf("summary 与 evidence 必填")
+		return "", fmt.Errorf("summary and evidence are required")
 	}
 	parentID, err := t.ctx.requireWorkParent(in.IntentID)
 	if err != nil {
 		return "", err
 	}
 	n := t.ctx.store.AddFinding(FindingData{
-		Vulnclass: in.Vulnclass, Severity: in.Severity,
+		Category: in.Category, Kind: in.Kind,
 		Summary: in.Summary, Evidence: in.Evidence,
 	}, parentID)
 	return jsonResult(map[string]any{"ok": true, "id": n.LocalID}), nil
@@ -278,7 +278,7 @@ type addSubGoalArgs struct {
 func (t *addSubGoalTool) Execute(_ context.Context, args json.RawMessage) (string, error) {
 	allow, _, _, _ := t.ctx.policy()
 	if !allow {
-		return "", fmt.Errorf("当前阶段禁止 add_subgoal（Execute 不可）")
+		return "", fmt.Errorf("add_subgoal is not allowed in the current phase")
 	}
 	var in addSubGoalArgs
 	if err := json.Unmarshal(args, &in); err != nil {
@@ -290,10 +290,10 @@ func (t *addSubGoalTool) Execute(_ context.Context, args json.RawMessage) (strin
 	}
 	parent := t.ctx.store.GetNode(parentID)
 	if parent == nil {
-		return "", fmt.Errorf("父节点 %s 不存在", parentID)
+		return "", fmt.Errorf("parent node %s does not exist", parentID)
 	}
 	if parent.Kind != KindBegin && parent.Kind != KindSubGoal && parent.Kind != KindBootstrap {
-		return "", fmt.Errorf("add_subgoal 父节点必须是 begin、bootstrap 或已有 Sub Goal")
+		return "", fmt.Errorf("add_subgoal parent must be begin, bootstrap, or an existing subgoal")
 	}
 	n, err := t.ctx.store.AddSubGoal(in.Summary, in.Detail, parentID, OriginForAddSubGoal(t.ctx.store, parent), in.Priority)
 	if err != nil {
@@ -328,7 +328,7 @@ type addIntentArgs struct {
 func (t *addIntentTool) Execute(_ context.Context, args json.RawMessage) (string, error) {
 	allow, _, _, _ := t.ctx.policy()
 	if !allow {
-		return "", fmt.Errorf("当前阶段禁止 add_intent")
+		return "", fmt.Errorf("add_intent is not allowed in the current phase")
 	}
 	var in addIntentArgs
 	if err := json.Unmarshal(args, &in); err != nil {
@@ -340,14 +340,14 @@ func (t *addIntentTool) Execute(_ context.Context, args json.RawMessage) (string
 	}
 	parent := t.ctx.store.GetNode(parentID)
 	if parent == nil {
-		return "", fmt.Errorf("父意图 %s 不存在", parentID)
+		return "", fmt.Errorf("parent intent %s does not exist", parentID)
 	}
 	if (parent.Kind == KindBootstrap || parent.Kind == KindIntent || parent.Kind == KindSubGoal) &&
 		t.ctx.store.CountOpenChildren(parentID) >= MaxOpenChildrenPerParent {
-		return "", fmt.Errorf("每个意图最多 %d 条后续路径，已达上限", MaxOpenChildrenPerParent)
+		return "", fmt.Errorf("parent %s already has %d open children (limit reached)", parentID, MaxOpenChildrenPerParent)
 	}
 	if strings.TrimSpace(in.Summary) == "" {
-		return "", fmt.Errorf("summary 必填")
+		return "", fmt.Errorf("summary is required")
 	}
 	node := t.ctx.store.AddIntent(in.Summary, in.Rationale, parentID, "execute", in.Priority)
 	return jsonResult(map[string]any{"ok": true, "id": node.LocalID}), nil
@@ -385,21 +385,21 @@ func (t *completeIntentTool) Execute(_ context.Context, args json.RawMessage) (s
 	}
 	_, _, _, current := t.ctx.policy()
 	if current != "" && id != current {
-		return "", fmt.Errorf("complete_intent 只能结束当前节点 %s", current)
+		return "", fmt.Errorf("complete_intent can only conclude current node %s", current)
 	}
 	n := t.ctx.store.GetNode(id)
 	if n == nil {
-		return "", fmt.Errorf("节点 %s 不存在", id)
+		return "", fmt.Errorf("node %s does not exist", id)
 	}
 	if !IsExecutableKind(n.Kind) {
-		return "", fmt.Errorf("节点 %s 不可执行，不能 complete", id)
+		return "", fmt.Errorf("node %s is not executable and cannot be completed", id)
 	}
 	state := strings.TrimSpace(in.State)
 	if state == "" {
 		state = StateDone
 	}
 	if state != StateDone && state != StateBlocked && state != StateError {
-		return "", fmt.Errorf("state 必须是 done、blocked 或 error")
+		return "", fmt.Errorf("state must be done, blocked, or error")
 	}
 	t.ctx.store.ConcludeIntent(id, state, in.Note)
 	return jsonResult(map[string]any{"ok": true, "intent_id": id, "state": state}), nil
@@ -427,7 +427,7 @@ type proveEndArgs struct {
 func (t *proveEndTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
 	_, _, allow, _ := t.ctx.policy()
 	if !allow {
-		return "", fmt.Errorf("当前阶段禁止 prove_end")
+		return "", fmt.Errorf("prove_end is not allowed in the current phase")
 	}
 	var in proveEndArgs
 	if err := json.Unmarshal(args, &in); err != nil {
@@ -439,10 +439,10 @@ func (t *proveEndTool) Execute(ctx context.Context, args json.RawMessage) (strin
 	}
 	ref := t.ctx.store.GetNode(id)
 	if ref == nil {
-		return "", fmt.Errorf("节点 %s 不存在", id)
+		return "", fmt.Errorf("node %s does not exist", id)
 	}
 	if ref.Kind != KindFinding {
-		return "", fmt.Errorf("prove_end 的 intent_id 必须是 finding id")
+		return "", fmt.Errorf("prove_end intent_id must reference a finding node")
 	}
 	t.ctx.mu.RLock()
 	judge := t.ctx.judge
@@ -460,13 +460,13 @@ func (t *proveEndTool) Execute(ctx context.Context, args json.RawMessage) (strin
 			GraphSummary:    t.ctx.store.DumpSummary(),
 		})
 		if err != nil {
-			return "", fmt.Errorf("prove_end 验收失败: %w", err)
+			return "", fmt.Errorf("prove_end verification error: %w", err)
 		}
 		if !ok {
 			if strings.TrimSpace(evidence) == "" {
-				evidence = "验收未通过"
+				evidence = "verification failed"
 			}
-			return "", fmt.Errorf("prove_end 验收未通过：%s", evidence)
+			return "", fmt.Errorf("prove_end verification rejected: %s", evidence)
 		}
 	}
 	sources := []*Node{ref}
@@ -479,7 +479,7 @@ func (t *proveEndTool) Execute(ctx context.Context, args json.RawMessage) (strin
 	}
 	reason := strings.TrimSpace(in.Reason)
 	if reason == "" {
-		reason = "prove_end：目标已证明"
+		reason = "prove_end: goal proved"
 	}
 	FinalizeSuccess(t.ctx.store, reason)
 	return jsonResult(map[string]any{"ok": true, "goal_met": true}), nil
@@ -527,7 +527,7 @@ type setPriorityArgs struct {
 func (t *setPriorityTool) Execute(_ context.Context, args json.RawMessage) (string, error) {
 	_, allow, _, _ := t.ctx.policy()
 	if !allow {
-		return "", fmt.Errorf("当前阶段禁止 set_priority（改盘面只允许 Decide）")
+		return "", fmt.Errorf("set_priority is only allowed in the Decide phase")
 	}
 	var in setPriorityArgs
 	if err := json.Unmarshal(args, &in); err != nil {
@@ -565,7 +565,7 @@ type abandonIntentArgs struct {
 func (t *abandonIntentTool) Execute(_ context.Context, args json.RawMessage) (string, error) {
 	_, allow, _, _ := t.ctx.policy()
 	if !allow {
-		return "", fmt.Errorf("当前阶段禁止 abandon_intent（改盘面只允许 Decide）")
+		return "", fmt.Errorf("abandon_intent is only allowed in the Decide phase")
 	}
 	var in abandonIntentArgs
 	if err := json.Unmarshal(args, &in); err != nil {
@@ -576,7 +576,7 @@ func (t *abandonIntentTool) Execute(_ context.Context, args json.RawMessage) (st
 		return "", err
 	}
 	if strings.TrimSpace(in.Reason) == "" {
-		return "", fmt.Errorf("reason 必填")
+		return "", fmt.Errorf("reason is required")
 	}
 	if err := t.ctx.store.AbandonIntent(id, in.Reason); err != nil {
 		return "", err

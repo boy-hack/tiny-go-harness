@@ -8,7 +8,7 @@ import (
 // NormalizeFactCategory maps an invalid or empty category to other.
 func NormalizeFactCategory(category string) string {
 	switch strings.ToLower(strings.TrimSpace(category)) {
-	case FactAsset, FactEndpoint, FactCredential, FactExclusion, FactFingerprint:
+	case FactObservation, FactConstraint, FactHypothesis, FactExclusion, FactArtifact:
 		return strings.ToLower(strings.TrimSpace(category))
 	default:
 		return FactOther

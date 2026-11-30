@@ -406,15 +406,15 @@ func (s *Store) UpdateFact(localID, summary, detail, reason, byIntentID string, 
 	n, ok := s.nodes[localID]
 	if !ok {
 		s.mu.Unlock()
-		return nil, fmt.Errorf("节点 %s 不存在", localID)
+		return nil, fmt.Errorf("node %s does not exist", localID)
 	}
 	if n.Kind != KindFact {
 		s.mu.Unlock()
-		return nil, fmt.Errorf("节点 %s 不是事实（kind=%s）", localID, n.Kind)
+		return nil, fmt.Errorf("node %s is not a fact (kind=%s)", localID, n.Kind)
 	}
 	if strings.TrimSpace(reason) == "" {
 		s.mu.Unlock()
-		return nil, fmt.Errorf("reason 必填")
+		return nil, fmt.Errorf("reason is required")
 	}
 	if n.Extra == nil {
 		n.Extra = map[string]interface{}{}
@@ -423,7 +423,7 @@ func (s *Store) UpdateFact(localID, summary, detail, reason, byIntentID string, 
 		n.State = StateInvalidated
 		n.Extra["invalidated_reason"] = reason
 		n.Extra["invalidated_by"] = byIntentID
-		n.Detail = "[已证伪] " + reason + "\n" + n.Detail
+		n.Detail = "[invalidated] " + reason + "\n" + n.Detail
 		now := time.Now()
 		n.CompletedAt = &now
 	} else {
@@ -444,11 +444,11 @@ func (s *Store) UpdateFact(localID, summary, detail, reason, byIntentID string, 
 // AddFinding writes a reproducible finding sourced from an intent.
 func (s *Store) AddFinding(data FindingData, sourceIntentID string) *Node {
 	extra := map[string]interface{}{}
-	if data.Vulnclass != "" {
-		extra["vulnclass"] = data.Vulnclass
+	if data.Category != "" {
+		extra["category"] = data.Category
 	}
-	if data.Severity != "" {
-		extra["severity"] = data.Severity
+	if data.Kind != "" {
+		extra["kind"] = data.Kind
 	}
 	node := s.AddNodeExtra(KindFinding, StateDone, writeOriginFrom(s, sourceIntentID),
 		data.Summary, data.Evidence, 5, extra)
@@ -471,7 +471,7 @@ func (s *Store) AddIntent(summary, rationale, sourceID, origin string, priority 
 func (s *Store) AddSubGoal(summary, detail, parentID, origin string, priority int) (*Node, error) {
 	summary = strings.TrimSpace(summary)
 	if summary == "" {
-		return nil, fmt.Errorf("subgoal summary 必填")
+		return nil, fmt.Errorf("subgoal summary is required")
 	}
 	if origin == "" {
 		origin = "decide"
@@ -501,15 +501,15 @@ func (s *Store) SetPriority(localID string, priority int) error {
 	n, ok := s.nodes[localID]
 	if !ok {
 		s.mu.Unlock()
-		return fmt.Errorf("节点 %s 不存在", localID)
+		return fmt.Errorf("node %s does not exist", localID)
 	}
 	if n.Kind != KindSubGoal && n.Kind != KindIntent {
 		s.mu.Unlock()
-		return fmt.Errorf("节点 %s 不是 Sub Goal / 意图", localID)
+		return fmt.Errorf("node %s is not a subgoal or intent", localID)
 	}
 	if n.State != StateOpen && n.State != StateRunning {
 		s.mu.Unlock()
-		return fmt.Errorf("节点 %s 状态=%s，无法改优先级", localID, n.State)
+		return fmt.Errorf("node %s has state=%s; cannot change priority", localID, n.State)
 	}
 	if priority < 1 {
 		priority = 1
@@ -529,15 +529,15 @@ func (s *Store) AbandonIntent(localID, reason string) error {
 	n, ok := s.nodes[localID]
 	if !ok {
 		s.mu.Unlock()
-		return fmt.Errorf("节点 %s 不存在", localID)
+		return fmt.Errorf("node %s does not exist", localID)
 	}
 	if n.Kind != KindSubGoal && n.Kind != KindIntent {
 		s.mu.Unlock()
-		return fmt.Errorf("节点 %s 不是 Sub Goal / 意图", localID)
+		return fmt.Errorf("node %s is not a subgoal or intent", localID)
 	}
 	if n.State != StateOpen && n.State != StateRunning {
 		s.mu.Unlock()
-		return fmt.Errorf("节点 %s 状态=%s，无法放弃", localID, n.State)
+		return fmt.Errorf("node %s has state=%s; cannot abandon", localID, n.State)
 	}
 	n.State = StateAbandoned
 	now := time.Now()
@@ -545,7 +545,7 @@ func (s *Store) AbandonIntent(localID, reason string) error {
 	if strings.TrimSpace(reason) != "" {
 		n.Detail = strings.TrimSpace(reason)
 	} else if n.Detail == "" {
-		n.Detail = "复盘放弃（未说明原因）"
+		n.Detail = "abandoned during planning (no reason provided)"
 	}
 	if n.Extra == nil {
 		n.Extra = map[string]interface{}{}

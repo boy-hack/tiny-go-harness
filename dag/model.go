@@ -13,15 +13,15 @@ import "time"
 type NodeKind string
 
 const (
-	KindBegin     NodeKind = "begin"     // 起点即目标
-	KindGoal      NodeKind = "goal"      // 历史兼容，新图不再单独创建
-	KindIntent    NodeKind = "intent"    // 手段记录，挂在 Sub Goal 下，不可领取
-	KindBootstrap NodeKind = "bootstrap" // 开局第一棒，独占领取
-	KindSubGoal   NodeKind = "subgoal"   // 当前步骤的目标，Execute 领取的对象
-	KindFact      NodeKind = "fact"      // 事实
-	KindFinding   NodeKind = "finding"   // 发现（关键成果/证据）
-	KindEnd       NodeKind = "end"       // 全局终点
-	KindHint      NodeKind = "hint"      // 规划自然语言结论
+	KindBegin     NodeKind = "begin"     // start node carrying the task goal
+	KindGoal      NodeKind = "goal"      // legacy compatibility node
+	KindIntent    NodeKind = "intent"    // non-claimable means record under a subgoal
+	KindBootstrap NodeKind = "bootstrap" // initial exclusive claimable node
+	KindSubGoal   NodeKind = "subgoal"   // decidable step claimed by Execute
+	KindFact      NodeKind = "fact"      // confirmed observation or constraint
+	KindFinding   NodeKind = "finding"   // key reproducible result or evidence
+	KindEnd       NodeKind = "end"       // terminal goal node
+	KindHint      NodeKind = "hint"      // planner summary note
 )
 
 // IsExecutableKind reports whether a node can be claimed and executed.
@@ -75,11 +75,11 @@ type Edge struct {
 
 // Fact categories stored in Node.Extra["category"].
 const (
-	FactAsset       = "asset"
-	FactEndpoint    = "endpoint"
-	FactCredential  = "credential"
+	FactObservation = "observation"
+	FactConstraint  = "constraint"
+	FactHypothesis  = "hypothesis"
 	FactExclusion   = "exclusion"
-	FactFingerprint = "fingerprint"
+	FactArtifact    = "artifact"
 	FactOther       = "other"
 )
 
@@ -102,10 +102,10 @@ type FactData struct {
 
 // FindingData is one reproducible finding written through report_finding.
 type FindingData struct {
-	Vulnclass string `json:"vulnclass"`
-	Severity  string `json:"severity"`
-	Summary   string `json:"summary"`
-	Evidence  string `json:"evidence"`
+	Category string `json:"category,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+	Summary  string `json:"summary"`
+	Evidence string `json:"evidence"`
 }
 
 // IntentData is one intent or subgoal proposed by a planner.

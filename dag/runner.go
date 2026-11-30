@@ -132,7 +132,7 @@ func NewRunner(cfg Config) (*Runner, error) {
 		expected:   strings.TrimSpace(cfg.ExpectedResult),
 	}
 	if r.goal == "" {
-		r.goal = "（未填写目标）"
+		r.goal = "(unspecified goal)"
 	}
 	toolCtx.setVerify(cfg.Judge, r.goal, r.expected, cfg.WorkDir)
 
@@ -326,7 +326,7 @@ func (r *Runner) runPhase(ctx context.Context, phase Phase, node *Node) error {
 	// Fallback: a worker that never called complete_intent must not remain
 	// running forever, or the scheduler would spin on an empty claim queue.
 	if node != nil && node.State == StateRunning {
-		r.store.ConcludeIntent(node.LocalID, StateDone, "引擎兜底完成（未主动 complete）")
+		r.store.ConcludeIntent(node.LocalID, StateDone, "completed by runner fallback (worker did not call complete_intent)")
 	}
 	r.final = final
 	r.emit(PhaseEnded{Phase: r.phase, Node: node, Final: final, Run: r.state()})
@@ -415,7 +415,7 @@ func (r *Runner) renderContext(phase Phase, node *Node) string {
 				fmt.Fprintf(&b, "- %s (%s, p%d): %s\n", n.LocalID, n.State, n.Priority, n.Summary)
 			}
 		} else {
-			b.WriteString("## Open / running Sub Goals\n（无）\n")
+			b.WriteString("## Open / running Sub Goals\n(none)\n")
 		}
 		if findings := r.store.GetFindings(); len(findings) > 0 {
 			b.WriteString("## Findings\n")
