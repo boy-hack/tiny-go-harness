@@ -151,3 +151,11 @@ func TestCallRetryUsesRequestObserver(t *testing.T) {
 		t.Fatalf("calls = %d retries = %#v", calls.Load(), retries)
 	}
 }
+
+func TestDefaultHTTPClientReusesPool(t *testing.T) {
+	first := defaultHTTPClient()
+	second := defaultHTTPClient()
+	if first == nil || first != second {
+		t.Fatalf("expected shared http.Client instance, got %p vs %p", first, second)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/boy-hack/tiny-go-harness/llm"
@@ -42,14 +43,24 @@ func (n *FlexInt) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+var (
+	sharedClientOnce sync.Once
+	sharedClient     *http.Client
+)
+
 func defaultHTTPClient() *http.Client {
-	transport, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		return &http.Client{}
-	}
-	cloned := transport.Clone()
-	cloned.ResponseHeaderTimeout = headerTimeout
-	return &http.Client{Transport: cloned}
+	sharedClientOnce.Do(func() {
+		base, ok := http.DefaultTransport.(*http.Transport)
+		if !ok {
+			sharedClient = &http.Client{}
+			return
+		}
+		cloned := base.Clone()
+		cloned.ResponseHeaderTimeout = headerTimeout
+		cloned.MaxIdleConnsPerHost = 16
+		sharedClient = &http.Client{Transport: cloned}
+	})
+	return sharedClient
 }
 
 func (e *endpoint) post(ctx context.Context, target string, header map[string]string, body []byte) (*http.Response, error) {
