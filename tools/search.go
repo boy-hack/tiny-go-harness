@@ -19,7 +19,24 @@ import (
 const (
 	defaultSearchLimit = 200
 	maxSearchLimit     = 2000
+	maxSearchFileBytes = 10 << 20
 )
+
+var ignoredSearchDirs = map[string]bool{
+	".git":          true,
+	"node_modules":  true,
+	".venv":         true,
+	"venv":          true,
+	"__pycache__":   true,
+	"dist":          true,
+	"build":         true,
+	"vendor":        true,
+	".next":         true,
+	"target":        true,
+	".tox":          true,
+	".mypy_cache":   true,
+	".pytest_cache": true,
+}
 
 var errStopWalk = errors.New("stop walk")
 
@@ -291,7 +308,7 @@ func walkFiles(ctx context.Context, root, target string, visit func(abs, rel str
 			return ctx.Err()
 		}
 		if entry.IsDir() {
-			if entry.Name() == ".git" || entry.Name() == "node_modules" {
+			if ignoredSearchDirs[entry.Name()] {
 				return filepath.SkipDir
 			}
 			resolved, err := resolveExisting(abs)
@@ -333,6 +350,9 @@ func searchFile(abs, rel string, expr *regexp.Regexp, limit int) ([]string, erro
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
+		return nil, nil
+	}
+	if info.Size() > maxSearchFileBytes {
 		return nil, nil
 	}
 	probe := make([]byte, 8192)

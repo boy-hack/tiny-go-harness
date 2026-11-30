@@ -144,6 +144,35 @@ func TestWriteFileIsAtomicAndPreservesPermissions(t *testing.T) {
 	}
 }
 
+func TestSearchSkipsIgnoredDirsAndLockFileReclaimsEntries(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{".venv", "__pycache__", "dist", "src"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, dir, "hit.txt"), []byte("needle\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := NewGrepTool(root).Execute(context.Background(), []byte(`{"pattern":"needle"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "src/hit.txt") || strings.Contains(out, ".venv") || strings.Contains(out, "__pycache__") || strings.Contains(out, "dist") {
+		t.Fatalf("unexpected grep output:\n%s", out)
+	}
+
+	key := filepath.Join(root, "lock-target")
+	unlock := lockFile(key)
+	unlock()
+	fileLocksMu.Lock()
+	_, stillPresent := fileLocks[key]
+	fileLocksMu.Unlock()
+	if stillPresent {
+		t.Fatal("lockFile entry was not reclaimed after last unlock")
+	}
+}
+
 func hasHan(text string) bool {
 	for _, r := range text {
 		if r >= '\u4e00' && r <= '\u9fff' {

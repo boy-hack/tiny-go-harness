@@ -104,15 +104,14 @@ func (m *SkillManage) List() []Skill {
 }
 
 func (m *SkillManage) ListAvailable() []Skill {
-	m.refresh()
-	out := make([]Skill, 0)
-	for _, skill := range m.List() {
+	all := m.List()
+	out := make([]Skill, 0, len(all))
+	for _, skill := range all {
 		if skill.Disable {
 			continue
 		}
 		out = append(out, skill)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
 

@@ -11,13 +11,36 @@ import (
 	"unicode/utf8"
 )
 
-var fileLocks sync.Map
+type refMutex struct {
+	mu   sync.Mutex
+	refs int
+}
+
+var (
+	fileLocksMu sync.Mutex
+	fileLocks   = map[string]*refMutex{}
+)
 
 func lockFile(path string) func() {
-	value, _ := fileLocks.LoadOrStore(path, new(sync.Mutex))
-	mutex := value.(*sync.Mutex)
-	mutex.Lock()
-	return mutex.Unlock
+	fileLocksMu.Lock()
+	entry := fileLocks[path]
+	if entry == nil {
+		entry = &refMutex{}
+		fileLocks[path] = entry
+	}
+	entry.refs++
+	fileLocksMu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		fileLocksMu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(fileLocks, path)
+		}
+		fileLocksMu.Unlock()
+	}
 }
 
 func writeFileAtomic(path string, data []byte) error {
