@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestResolvePathStaysInWorkspace(t *testing.T) {
@@ -264,6 +265,44 @@ func TestSearchSkipsIgnoredDirsAndLockFileReclaimsEntries(t *testing.T) {
 	fileLocksMu.Unlock()
 	if stillPresent {
 		t.Fatal("lockFile entry was not reclaimed after last unlock")
+	}
+}
+
+func TestBashReturnsErrorOnNonZeroExitAndTimeoutAndBoundsOutput(t *testing.T) {
+	root := t.TempDir()
+	reg := NewRegistry(NewBashTool(root, BashOptions{Timeout: 5 * time.Second, MaxOutputBytes: 64}))
+
+	res := reg.Execute(context.Background(), ToolCall{
+		ID:        "c1",
+		Name:      "bash",
+		Arguments: []byte(`{"command":"echo fail-msg && exit 7"}`),
+	})
+	if !res.IsError {
+		t.Fatalf("expected IsError=true on non-zero exit, got %#v", res)
+	}
+	if !strings.Contains(res.Output, "fail-msg") || !strings.Contains(res.Output, "[exit code 7]") {
+		t.Fatalf("unexpected non-zero output: %q", res.Output)
+	}
+
+	timeoutRes := reg.Execute(context.Background(), ToolCall{
+		ID:        "c2",
+		Name:      "bash",
+		Arguments: []byte(`{"command":"sleep 10","timeout_s":1}`),
+	})
+	if !timeoutRes.IsError || !strings.Contains(timeoutRes.Output, "[command timed out after 1s]") {
+		t.Fatalf("unexpected timeout result: %#v", timeoutRes)
+	}
+
+	bigRes := reg.Execute(context.Background(), ToolCall{
+		ID:        "c3",
+		Name:      "bash",
+		Arguments: []byte(`{"command":"printf '%0200d' 1"}`),
+	})
+	if bigRes.IsError {
+		t.Fatalf("expected success for bounded output, got %#v", bigRes)
+	}
+	if !strings.HasPrefix(bigRes.Output, "\n\n[truncated] ") || len(bigRes.Output) > 100 {
+		t.Fatalf("output not bounded properly: len=%d out=%q", len(bigRes.Output), bigRes.Output)
 	}
 }
 

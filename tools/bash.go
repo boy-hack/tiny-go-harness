@@ -9,7 +9,9 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 type BashOptions struct {
@@ -79,25 +81,100 @@ func (t *BashTool) Execute(ctx context.Context, args json.RawMessage) (string, e
 	program := shellProgram()
 	cmd := exec.CommandContext(timeoutCtx, program[0], append(program[1:], input.Command)...)
 	cmd.Dir = t.workDir
+	cmd.WaitDelay = 2 * time.Second
+	buf := newTailBuffer(t.maxOutputBytes)
+	cmd.Stdout = buf
+	cmd.Stderr = buf
 
-	out, err := cmd.CombinedOutput()
-	outputStr := limitText(string(out), t.maxOutputBytes, true)
+	cleanup, err := startProcessTree(timeoutCtx, cmd)
+	if err != nil {
+		return "", fmt.Errorf("start command: %w", err)
+	}
+	waitErr := cmd.Wait()
+	cleanup()
+
+	outputStr := buf.String()
 
 	if timeoutCtx.Err() == context.DeadlineExceeded {
-		return outputStr + fmt.Sprintf("\n\n[command timed out after %s]", timeout), nil
+		msg := strings.TrimRight(outputStr, "\n")
+		if msg != "" {
+			msg += "\n\n"
+		}
+		msg += fmt.Sprintf("[command timed out after %s]", timeout)
+		return msg, fmt.Errorf("command timed out after %s", timeout)
 	}
-	if err != nil {
+	if ctx.Err() != nil {
+		msg := strings.TrimRight(outputStr, "\n")
+		if msg != "" {
+			msg += "\n\n"
+		}
+		msg += "[command canceled]"
+		return msg, ctx.Err()
+	}
+	if waitErr != nil {
 		code := -1
 		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
+		if errors.As(waitErr, &exitErr) {
 			code = exitErr.ExitCode()
 		}
-		return fmt.Sprintf("%s\n\n[exit code %d]", outputStr, code), nil
+		msg := strings.TrimRight(outputStr, "\n")
+		if msg != "" {
+			msg += "\n\n"
+		}
+		msg += fmt.Sprintf("[exit code %d]", code)
+		return msg, fmt.Errorf("command exited with code %d", code)
 	}
 	if outputStr == "" {
 		return "(command completed successfully with no output)", nil
 	}
 	return outputStr, nil
+}
+
+// tailBuffer keeps at most maxBytes of the tail of a stream in bounded memory.
+type tailBuffer struct {
+	mu        sync.Mutex
+	maxBytes  int
+	buf       []byte
+	truncated bool
+}
+
+func newTailBuffer(maxBytes int) *tailBuffer {
+	if maxBytes <= 0 {
+		maxBytes = maxOutputBytes
+	}
+	return &tailBuffer{maxBytes: maxBytes}
+}
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	total := len(p)
+	if total >= b.maxBytes {
+		b.buf = append(b.buf[:0], p[total-b.maxBytes:]...)
+		b.truncated = true
+		return total, nil
+	}
+	overflow := len(b.buf) + total - b.maxBytes
+	if overflow > 0 {
+		copy(b.buf, b.buf[overflow:])
+		b.buf = b.buf[:len(b.buf)-overflow]
+		b.truncated = true
+	}
+	b.buf = append(b.buf, p...)
+	return total, nil
+}
+
+func (b *tailBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.truncated {
+		return string(b.buf)
+	}
+	data := b.buf
+	for len(data) > 0 && !utf8.RuneStart(data[0]) {
+		data = data[1:]
+	}
+	return "\n\n[truncated] " + string(data)
 }
 
 func shellProgram() []string {
