@@ -48,6 +48,7 @@ type SWEDAGOptions struct {
 	Predictions  string
 	PythonBin    string
 	Grader       string
+	TracePath    string
 	KeepWorkDir  bool
 }
 
@@ -343,6 +344,7 @@ func (r SWEDAGRunner) generateOne(parent context.Context, instance SWEDAGInstanc
 		ExpectedResult:    "The official SWE-bench harness reports every FAIL_TO_PASS test passing and every PASS_TO_PASS test still passing after the patch is applied.",
 		Judge:             judge,
 		RoleTurns:         roleTurns,
+		TracePath:         options.TracePath,
 		ExtraInstructions: "Solve the supplied repository issue. Do not inspect git remotes, later commits, pull requests, or online solutions. Do not modify tests unless the issue explicitly requires it. Do not commit or revert changes. Leave the working tree with the source patch, then call report_finding with reproducible evidence and call prove_end with that finding.",
 	})
 	if err != nil {

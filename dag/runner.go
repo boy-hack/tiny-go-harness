@@ -70,6 +70,8 @@ type Config struct {
 	// Judge deterministically verifies a prove_end claim before the end node is
 	// accepted. A nil judge trusts the model.
 	Judge Judge
+	// TracePath writes a JSONL event trace for every phase when non-empty.
+	TracePath string
 
 	// GenerateHTML enables the live DAG snapshot renderer.
 	GenerateHTML bool
@@ -299,6 +301,7 @@ func (r *Runner) runPhase(ctx context.Context, phase Phase, node *Node) error {
 		Tools:              registry,
 		WorkDir:            r.cfg.WorkDir,
 		SystemPrompt:       r.systemPrompt(phase, node),
+		TracePath:          r.cfg.TracePath,
 		MaxTurns:           r.roleTurns(phase),
 		Thinking:           r.cfg.Thinking,
 		ReasoningEffort:    r.cfg.ReasoningEffort,

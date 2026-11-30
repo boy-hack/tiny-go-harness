@@ -31,6 +31,7 @@ func main() {
 	maxTurns := flag.Int("max-turns", 0, "swebench 每题最大轮数；0 使用默认 199")
 	timeout := flag.Int("timeout", 0, "swebench 每题超时秒数；0 使用默认 7200")
 	gradeTimeout := flag.Int("grade-timeout", 0, "swebench-dag 判分超时秒数；0 使用默认 1800")
+	trace := flag.String("trace", "", "swebench-dag 每阶段 JSONL 事件追踪路径；为空不写")
 
 	flag.Parse()
 
@@ -117,6 +118,7 @@ func main() {
 			MaxTurns:     *maxTurns,
 			Timeout:      time.Duration(*timeout) * time.Second,
 			GradeTimeout: time.Duration(*gradeTimeout) * time.Second,
+			TracePath:    *trace,
 		}, eval.SWEDAGHooks{
 			OnBegin:  printSWEDAGBegin,
 			OnStart:  printSWEDAGStart,
