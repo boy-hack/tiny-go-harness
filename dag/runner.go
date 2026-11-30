@@ -333,8 +333,10 @@ func (r *Runner) runPhase(ctx context.Context, phase Phase, node *Node) error {
 	}
 	// Fallback: a worker that never called complete_intent must not remain
 	// running forever, or the scheduler would spin on an empty claim queue.
+	// Mark it blocked rather than done: the node did not finish, so claiming
+	// it as done would silently drop unfinished work.
 	if node != nil && node.State == StateRunning {
-		r.store.ConcludeIntent(node.LocalID, StateDone, "completed by runner fallback (worker did not call complete_intent)")
+		r.store.ConcludeIntent(node.LocalID, StateBlocked, "runner fallback: worker ended without complete_intent")
 	}
 	r.final = final
 	r.emit(PhaseEnded{Phase: r.phase, Node: node, Final: final, Run: r.state()})
