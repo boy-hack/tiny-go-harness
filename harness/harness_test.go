@@ -296,6 +296,92 @@ func TestRunEmitsFinalResponseBeforeAgentEnd(t *testing.T) {
 	}
 }
 
+func TestRunCancelUnblocksWhenEventsUnconsumed(t *testing.T) {
+	var calls []llm.ContentBlock
+	registry := tools.NewRegistry(echoTool{})
+	for index := 0; index < 100; index++ {
+		calls = append(calls, llm.ContentBlock{
+			Type: llm.BlockToolUse, ID: string(rune(index + 1)), Name: "echo", Input: json.RawMessage(`{}`),
+		})
+	}
+	model := &scripted{messages: []llm.Message{
+		{Content: calls, StopReason: llm.StopToolUse},
+		{Content: []llm.ContentBlock{{Type: llm.BlockText, Text: "done"}}, StopReason: llm.StopStop},
+	}}
+	agent, err := New(Config{Provider: model, Tools: registry, WorkDir: t.TempDir()}, "start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	events := agent.Run(ctx)
+	time.Sleep(30 * time.Millisecond)
+	cancel()
+	done := make(chan struct{})
+	go func() {
+		for range events {
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("agent goroutine deadlocked after context cancellation with unconsumed channel")
+	}
+}
+
+func TestRunTwiceDoesNotDuplicateUserPrompt(t *testing.T) {
+	model := &scripted{messages: []llm.Message{
+		{Content: []llm.ContentBlock{{Type: llm.BlockText, Text: "first"}}, StopReason: llm.StopStop},
+		{Content: []llm.ContentBlock{{Type: llm.BlockText, Text: "second"}}, StopReason: llm.StopStop},
+	}}
+	agent, err := New(Config{Provider: model, Tools: tools.NewRegistry(), WorkDir: t.TempDir()}, "initial task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range agent.Run(context.Background()) {
+	}
+	agent.FollowUp("next task")
+	for range agent.Run(context.Background()) {
+	}
+	count := 0
+	for _, turn := range agent.History() {
+		if turn.Role == llm.RoleUser && turn.Text() == "initial task" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("initial userPrompt count = %d, want 1", count)
+	}
+}
+
+func TestCompactStartEmittedBeforeSummarizeAndCompactEnd(t *testing.T) {
+	model := &scripted{messages: []llm.Message{
+		{Content: []llm.ContentBlock{{Type: llm.BlockText, Text: "summary"}}, StopReason: llm.StopStop},
+		{Content: []llm.ContentBlock{{Type: llm.BlockText, Text: "continued"}}, StopReason: llm.StopStop},
+	}, retryComplete: true}
+	agent, err := New(Config{Provider: model, Tools: tools.NewRegistry(), ContextWindow: compaction.ReserveTokens + 5, MaxTurns: 2}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent.mu.Lock()
+	agent.history = append(agent.history, textTurn(llm.RoleUser, strings.Repeat("old ", 20000)))
+	agent.mu.Unlock()
+	var order []string
+	for event := range agent.Run(context.Background()) {
+		switch event.(type) {
+		case CompactStart:
+			order = append(order, "start")
+		case LLMRetry:
+			order = append(order, "retry")
+		case CompactEnd:
+			order = append(order, "end")
+		}
+	}
+	if len(order) != 3 || order[0] != "start" || order[1] != "retry" || order[2] != "end" {
+		t.Fatalf("compaction event order = %v, want [start retry end]", order)
+	}
+}
+
 type scripted struct {
 	mu            sync.Mutex
 	messages      []llm.Message

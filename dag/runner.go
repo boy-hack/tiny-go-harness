@@ -89,6 +89,7 @@ type Runner struct {
 	handlers  []Handler
 
 	out      chan<- Event
+	runCtx   context.Context
 	start    time.Time
 	phase    string
 	round    int
@@ -190,6 +191,7 @@ func (r *Runner) Stats() llm.Usage {
 func (r *Runner) Run(ctx context.Context) <-chan Event {
 	out := make(chan Event, 64)
 	r.out = out
+	r.runCtx = ctx
 	go func() {
 		defer close(out)
 		r.run(ctx)
@@ -461,7 +463,14 @@ func (r *Runner) finish(success bool, err error) {
 
 func (r *Runner) emit(ev Event) {
 	if r.out != nil {
-		r.out <- ev
+		if r.runCtx != nil {
+			select {
+			case r.out <- ev:
+			case <-r.runCtx.Done():
+			}
+		} else {
+			r.out <- ev
+		}
 	}
 	r.handlerMu.RLock()
 	handlers := append([]Handler(nil), r.handlers...)

@@ -78,6 +78,7 @@ type Agent struct {
 	follow     []llm.Turn
 	history    []llm.Turn
 	userPrompt string
+	goalPrompt string
 }
 
 // New creates an agent. userPrompt, when non-empty, is the initial user turn.
@@ -123,7 +124,7 @@ func New(cfg Config, userPrompt string) (*Agent, error) {
 	if cfg.ExtraInstructions != "" {
 		role.Instruction += "\n\n" + cfg.ExtraInstructions
 	}
-	agent := &Agent{cfg: &cfg, compact: algo, userPrompt: userPrompt}
+	agent := &Agent{cfg: &cfg, compact: algo, userPrompt: userPrompt, goalPrompt: userPrompt}
 
 	if cfg.Skills != nil {
 		cfg.Tools.Register(tools.NewReadSkillTool(cfg.Skills))
@@ -205,6 +206,7 @@ func (a *Agent) Run(ctx context.Context) <-chan Event {
 	a.mu.Lock()
 	if strings.TrimSpace(a.userPrompt) != "" {
 		a.history = append(a.history, textTurn(llm.RoleUser, a.userPrompt))
+		a.userPrompt = ""
 	}
 	a.mu.Unlock()
 	out := make(chan Event, 64)
@@ -216,51 +218,55 @@ func (a *Agent) Run(ctx context.Context) <-chan Event {
 }
 
 func (a *Agent) run(ctx context.Context, out chan<- Event) {
-	send(out, AgentStart{})
+	send(ctx, out, AgentStart{})
 	var err error
 	recovered := false
 	var final llm.Message
 
 	if a.cfg.Goal != nil {
-		objective, prepareErr := a.cfg.Goal.Prepare(ctx, a.userPrompt, a.cfg.GoalTokenBudget)
+		objective, prepareErr := a.cfg.Goal.Prepare(ctx, a.goalPrompt, a.cfg.GoalTokenBudget)
 		if prepareErr != nil {
-			send(out, AgentEnd{Messages: a.History(), Cost: a.Stats(), Error: prepareErr})
+			send(ctx, out, AgentEnd{Messages: a.History(), Cost: a.Stats(), Error: prepareErr})
 			return
 		}
-		send(out, GoalUpdate{Status: objective.Status, Snapshot: a.cfg.Goal.Snapshot()})
+		send(ctx, out, GoalUpdate{Status: objective.Status, Snapshot: a.cfg.Goal.Snapshot()})
 		switch objective.Status {
 		case goal.StatusComplete:
-			send(out, GoalCompleted{Snapshot: a.cfg.Goal.Snapshot()})
-			send(out, FinalResponse{})
-			send(out, AgentEnd{Messages: a.History(), Cost: a.Stats()})
+			send(ctx, out, GoalCompleted{Snapshot: a.cfg.Goal.Snapshot()})
+			send(ctx, out, FinalResponse{})
+			send(ctx, out, AgentEnd{Messages: a.History(), Cost: a.Stats()})
 			return
 		case goal.StatusBlocked:
-			send(out, GoalBlocked{Failure: objective.LastFailure, Snapshot: a.cfg.Goal.Snapshot()})
-			send(out, FinalResponse{})
-			send(out, AgentEnd{Messages: a.History(), Cost: a.Stats()})
+			send(ctx, out, GoalBlocked{Failure: objective.LastFailure, Snapshot: a.cfg.Goal.Snapshot()})
+			send(ctx, out, FinalResponse{})
+			send(ctx, out, AgentEnd{Messages: a.History(), Cost: a.Stats()})
 			return
 		case goal.StatusPaused:
-			send(out, GoalPaused{Reason: objective.PauseReason, Snapshot: a.cfg.Goal.Snapshot()})
-			send(out, FinalResponse{})
-			send(out, AgentEnd{Messages: a.History(), Cost: a.Stats()})
+			send(ctx, out, GoalPaused{Reason: objective.PauseReason, Snapshot: a.cfg.Goal.Snapshot()})
+			send(ctx, out, FinalResponse{})
+			send(ctx, out, AgentEnd{Messages: a.History(), Cost: a.Stats()})
 			return
 		}
 	}
 
 loop:
 	for turn := 1; turn <= a.cfg.MaxTurns; turn++ {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+			break loop
+		}
 		if a.cfg.Goal != nil {
 			if a.cfg.Goal.OverBudget() {
-				send(out, GoalBudgetExhausted{Budget: a.cfg.Goal.Budget(), Used: a.cfg.Goal.TokensUsed(), Snapshot: a.cfg.Goal.Snapshot()})
+				send(ctx, out, GoalBudgetExhausted{Budget: a.cfg.Goal.Budget(), Used: a.cfg.Goal.TokensUsed(), Snapshot: a.cfg.Goal.Snapshot()})
 				err = goal.ErrBudgetExhausted
 				break loop
 			}
 			if a.cfg.Goal.Status() == goal.StatusPaused {
-				send(out, GoalPaused{Reason: a.cfg.Goal.PauseReason(), Snapshot: a.cfg.Goal.Snapshot()})
+				send(ctx, out, GoalPaused{Reason: a.cfg.Goal.PauseReason(), Snapshot: a.cfg.Goal.Snapshot()})
 				break loop
 			}
 		}
-		send(out, TurnStart{Index: turn})
+		send(ctx, out, TurnStart{Index: turn})
 		a.prepare(ctx, out)
 		msg, streamErr := a.stream(ctx, out)
 		if streamErr != nil {
@@ -273,16 +279,16 @@ loop:
 		}
 		assistant := llm.Turn{Role: llm.RoleAssistant, Content: append([]llm.ContentBlock(nil), msg.Content...)}
 		a.append(assistant)
-		send(out, MessageEnd{Message: msg})
+		send(ctx, out, MessageEnd{Message: msg})
 		if msg.StopReason == llm.StopError || msg.StopReason == llm.StopAborted {
 			err = errors.New(firstText(msg.Error, string(msg.StopReason)))
-			send(out, TurnEnd{Message: msg})
+			send(ctx, out, TurnEnd{Message: msg})
 			break
 		}
 		calls := msg.ToolCalls()
 		if len(calls) == 0 {
 			final = msg
-			send(out, TurnEnd{Message: msg})
+			send(ctx, out, TurnEnd{Message: msg})
 			if a.cfg.Goal != nil {
 				var terminal bool
 				terminal, err = a.finishGoal(ctx, out, turn, msg)
@@ -306,11 +312,11 @@ loop:
 		}
 		results := a.execute(ctx, out, calls, msg.StopReason == llm.StopLength)
 		a.append(results...)
-		send(out, TurnEnd{Message: msg, Results: results})
+		send(ctx, out, TurnEnd{Message: msg, Results: results})
 		a.drain(true)
 	}
-	send(out, FinalResponse{Message: final, Text: final.Text()})
-	send(out, AgentEnd{Messages: a.History(), Cost: a.Stats(), Error: err})
+	send(ctx, out, FinalResponse{Message: final, Text: final.Text()})
+	send(ctx, out, AgentEnd{Messages: a.History(), Cost: a.Stats(), Error: err})
 }
 
 func (a *Agent) prepare(ctx context.Context, out chan<- Event) {
@@ -329,7 +335,7 @@ func (a *Agent) stream(ctx context.Context, out chan<- Event) (llm.Message, erro
 	provider := a.cfg.Provider
 	a.mu.Unlock()
 	req.OnRetry = retryObserver(ctx, out)
-	send(out, MessageStart{Message: llm.Turn{Role: llm.RoleAssistant}})
+	send(ctx, out, MessageStart{Message: llm.Turn{Role: llm.RoleAssistant}})
 	var msg llm.Message
 	var saw bool
 	for event, err := range provider.Stream(callCtx, req) {
@@ -345,7 +351,7 @@ func (a *Agent) stream(ctx context.Context, out chan<- Event) (llm.Message, erro
 			}
 			continue
 		}
-		send(out, MessageUpdate{Delta: event})
+		send(ctx, out, MessageUpdate{Delta: event})
 	}
 	if !saw {
 		return llm.Message{}, errors.New("provider stream ended without a message")
@@ -402,7 +408,7 @@ func (a *Agent) finishGoal(ctx context.Context, out chan<- Event, turn int, msg 
 	snapshot := a.cfg.Goal.Snapshot()
 	switch decision.Action {
 	case goal.ActionContinue:
-		send(out, GoalContinuation{
+		send(ctx, out, GoalContinuation{
 			Status:   goal.StatusActive,
 			Feedback: decision.Feedback,
 			Failure:  decision.FailureKey,
@@ -413,16 +419,16 @@ func (a *Agent) finishGoal(ctx context.Context, out chan<- Event, turn int, msg 
 		}
 		return false, nil
 	case goal.ActionComplete:
-		send(out, GoalCompleted{Evidence: decision.Evidence, Snapshot: snapshot})
+		send(ctx, out, GoalCompleted{Evidence: decision.Evidence, Snapshot: snapshot})
 		return true, nil
 	case goal.ActionPause:
-		send(out, GoalPaused{Reason: a.cfg.Goal.PauseReason(), Snapshot: snapshot})
+		send(ctx, out, GoalPaused{Reason: a.cfg.Goal.PauseReason(), Snapshot: snapshot})
 		return true, nil
 	case goal.ActionBlocked:
-		send(out, GoalBlocked{Failure: decision.FailureKey, Snapshot: snapshot})
+		send(ctx, out, GoalBlocked{Failure: decision.FailureKey, Snapshot: snapshot})
 		return true, goal.ErrBlocked
 	case goal.ActionBudgetExhausted:
-		send(out, GoalBudgetExhausted{Budget: a.cfg.Goal.Budget(), Used: a.cfg.Goal.TokensUsed(), Snapshot: snapshot})
+		send(ctx, out, GoalBudgetExhausted{Budget: a.cfg.Goal.Budget(), Used: a.cfg.Goal.TokensUsed(), Snapshot: snapshot})
 		return true, goal.ErrBudgetExhausted
 	default:
 		return true, fmt.Errorf("goal: unknown decision action %q", decision.Action)
@@ -454,10 +460,10 @@ func (a *Agent) execute(ctx context.Context, out chan<- Event, calls []tools.Too
 			for index := range jobs {
 				call := calls[index]
 				started := time.Now()
-				send(out, ToolStart{ID: call.ID, Name: call.Name, Args: string(call.Arguments)})
+				send(ctx, out, ToolStart{ID: call.ID, Name: call.Name, Args: string(call.Arguments)})
 				result := a.cfg.Tools.Execute(ctx, call)
 				result.Output = recoveryHint(call.Name, result.Output)
-				send(out, ToolEnd{ID: call.ID, Name: call.Name, Output: result.Output, IsError: result.IsError, Duration: time.Since(started).Milliseconds()})
+				send(ctx, out, ToolEnd{ID: call.ID, Name: call.Name, Output: result.Output, IsError: result.IsError, Duration: time.Since(started).Milliseconds()})
 				results[index] = toolResult(call.ID, result.Output, result.IsError)
 			}
 		}()
@@ -475,8 +481,15 @@ func (a *Agent) compactHistory(ctx context.Context, out chan<- Event, overflow b
 	history := append([]llm.Turn(nil), a.history...)
 	window := a.cfg.ContextWindow
 	a.mu.Unlock()
+	started := false
 	result, err := a.compact.Apply(context.WithValue(ctx, retryEventsKey{}, out), compaction.Request{
 		History: history, Window: window, Overflow: overflow, Summarize: a.summarize,
+		OnStart: func(tokens int) {
+			if !started {
+				started = true
+				send(ctx, out, CompactStart{Tokens: tokens})
+			}
+		},
 	})
 	if err != nil || !result.Changed {
 		return false
@@ -484,8 +497,10 @@ func (a *Agent) compactHistory(ctx context.Context, out chan<- Event, overflow b
 	a.mu.Lock()
 	a.history = result.History
 	a.mu.Unlock()
-	send(out, CompactStart{Tokens: compaction.Tokens(history)})
-	send(out, CompactEnd{Summary: result.Summary, Kept: len(result.History)})
+	if !started {
+		send(ctx, out, CompactStart{Tokens: compaction.Tokens(history)})
+	}
+	send(ctx, out, CompactEnd{Summary: result.Summary, Kept: len(result.History)})
 	return true
 }
 
@@ -510,9 +525,8 @@ func retryEvents(ctx context.Context) chan<- Event {
 
 func retryObserver(ctx context.Context, out chan<- Event) func(llm.RetryInfo) {
 	return func(info llm.RetryInfo) {
-
 		if out != nil {
-			send(out, LLMRetry{
+			send(ctx, out, LLMRetry{
 				Provider: info.Provider, Attempt: info.Attempt, Max: info.Max,
 				Delay: info.Delay, Error: info.Error, Status: info.Status,
 			})
@@ -582,6 +596,13 @@ func usageTotal(usage llm.Usage) int64 {
 	return int64(usage.Input + usage.Output + usage.CacheRead + usage.CacheWrite + usage.Reasoning)
 }
 
-func send(out chan<- Event, event Event) {
-	out <- event
+func send(ctx context.Context, out chan<- Event, event Event) {
+	if ctx == nil {
+		out <- event
+		return
+	}
+	select {
+	case out <- event:
+	case <-ctx.Done():
+	}
 }

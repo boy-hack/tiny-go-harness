@@ -31,8 +31,16 @@ func (algorithm) Apply(ctx context.Context, req compaction.Request) (compaction.
 	history := compaction.CloneTurns(req.History)
 	elideAt, summarizeAt := triggers(req.Window)
 	changed := false
+	started := false
+	notifyStart := func() {
+		if !started && req.OnStart != nil {
+			started = true
+			req.OnStart(compaction.Tokens(req.History))
+		}
+	}
 	if compaction.Tokens(history) >= elideAt {
 		if n := elideOld(history, elideAt); n > 0 {
+			notifyStart()
 			changed = true
 		}
 	}
@@ -46,6 +54,7 @@ func (algorithm) Apply(ctx context.Context, req compaction.Request) (compaction.
 	if req.Summarize == nil {
 		return compaction.Result{}, errors.New("elision compaction requires a summarizer")
 	}
+	notifyStart()
 	system, err := systemPrompt()
 	if err != nil {
 		return compaction.Result{}, err

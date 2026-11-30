@@ -38,6 +38,9 @@ func (algorithm) Apply(ctx context.Context, req compaction.Request) (compaction.
 	if req.Summarize == nil {
 		return compaction.Result{}, errors.New("window compaction requires a summarizer")
 	}
+	if req.OnStart != nil {
+		req.OnStart(compaction.Tokens(req.History))
+	}
 	system, err := systemPrompt()
 	if err != nil {
 		return compaction.Result{}, err

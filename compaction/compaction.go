@@ -32,6 +32,7 @@ type Request struct {
 	Window    int
 	Summarize Summarize
 	Overflow  bool
+	OnStart   func(tokens int)
 }
 
 // Result is the history the next model request should see.

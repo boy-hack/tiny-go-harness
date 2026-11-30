@@ -33,14 +33,23 @@ func (n *algorithm) Apply(ctx context.Context, req compaction.Request) (compacti
 	history := compaction.CloneTurns(req.History)
 	microAt, autoAt := thresholds(req.Window)
 	changed := false
+	started := false
+	notifyStart := func() {
+		if !started && req.OnStart != nil {
+			started = true
+			req.OnStart(compaction.Tokens(req.History))
+		}
+	}
 	tokens := compaction.Tokens(history)
 	if tokens > microAt {
 		if clearStaleResults(history) {
+			notifyStart()
 			changed = true
 			tokens = compaction.Tokens(history)
 		}
 	}
 	if req.Overflow || tokens >= autoAt {
+		notifyStart()
 		out, summary, ok, err := n.auto(ctx, history, req.Summarize)
 		if err != nil {
 			return compaction.Result{}, err
