@@ -141,6 +141,8 @@ type DAGOptions struct {
 	APIKey  string
 	Output  string
 	Keep    bool
+	// Limit is the maximum number of cases. 0 runs the full suite.
+	Limit int
 }
 
 // DAGHooks lets callers inject console progress reporting.
@@ -155,8 +157,12 @@ type DAGHooks struct {
 // task and the judge verified it.
 func RunDAG(ctx context.Context, opts DAGOptions, hooks DAGHooks) (SuiteReport, string, error) {
 	model, baseURL, apiKey := ResolveEndpoint(opts.Model, opts.BaseURL, opts.APIKey)
+	cases := DAGSuite()
+	if opts.Limit > 0 && opts.Limit < len(cases) {
+		cases = cases[:opts.Limit]
+	}
 	if hooks.OnBegin != nil {
-		hooks.OnBegin(model, len(DAGSuite()))
+		hooks.OnBegin(model, len(cases))
 	}
 	runner := Runner{
 		Model: model,
@@ -168,7 +174,7 @@ func RunDAG(ctx context.Context, opts DAGOptions, hooks DAGHooks) (SuiteReport, 
 		OnStart:     hooks.OnStart,
 		OnResult:    hooks.OnResult,
 	}
-	report := runner.RunDAGSuite(ctx, DAGSuite())
+	report := runner.RunDAGSuite(ctx, cases)
 	path := opts.Output
 	if path == "" {
 		path = filepath.Join("benchmark-results", "dag-"+time.Now().Format("20060102-150405")+".json")
@@ -255,6 +261,7 @@ func (r Runner) runDAGTest(parent context.Context, testCase TestCase) (result Te
 		Goal:           testCase.TaskPrompt,
 		ExpectedResult: "验收命令通过",
 		Judge:          judge,
+		GenerateHTML:   true,
 	})
 	if err != nil {
 		result.Error = err.Error()
@@ -263,7 +270,7 @@ func (r Runner) runDAGTest(parent context.Context, testCase TestCase) (result Te
 
 	timeout := testCase.Timeout
 	if timeout <= 0 {
-		timeout = 10 * time.Minute
+		timeout = time.Hour
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()

@@ -27,13 +27,19 @@ func main() {
 	data := flag.String("data", "", "本地 SWE-bench JSON/JSONL；为空时下载 Lite 前 100 题并缓存")
 	datasetURL := flag.String("dataset-url", "", "Hugging Face datasets-server JSON rows URL")
 	instance := flag.String("instance", "", "只运行指定 instance_id")
-	limit := flag.Int("limit", 1, "swebench 最多运行多少题；0 表示全部")
+	limit := flag.Int("limit", 1, "swebench 最多运行多少题；dag 在显式传入时同样生效；0 表示全部")
 	maxTurns := flag.Int("max-turns", 0, "swebench 每题最大轮数；0 使用默认 199")
 	timeout := flag.Int("timeout", 0, "swebench 每题超时秒数；0 使用默认 7200")
 	gradeTimeout := flag.Int("grade-timeout", 0, "swebench-dag 判分超时秒数；0 使用默认 1800")
 	trace := flag.String("trace", "", "swebench-dag 每阶段 JSONL 事件追踪路径；为空不写")
 
 	flag.Parse()
+	limitSet := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "limit" {
+			limitSet = true
+		}
+	})
 
 	ctx := context.Background()
 	var err error
@@ -60,12 +66,17 @@ func main() {
 			err = fmt.Errorf("%d 道题未通过", report.Failed)
 		}
 	case "dag":
+		dagLimit := 0
+		if limitSet {
+			dagLimit = *limit
+		}
 		report, path, runErr := eval.RunDAG(ctx, eval.DAGOptions{
 			Model:   *model,
 			BaseURL: *baseURL,
 			APIKey:  *apiKey,
 			Output:  *output,
 			Keep:    *keep,
+			Limit:   dagLimit,
 		}, eval.DAGHooks{
 			OnBegin:  printDAGBegin,
 			OnStart:  printMicroStart,

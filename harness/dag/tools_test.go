@@ -30,7 +30,7 @@ func toolByName(list []tools.BaseTool, name string) tool {
 	return nil
 }
 
-func TestExploringRejectsFactWrites(t *testing.T) {
+func TestExploringRecordsFacts(t *testing.T) {
 	s := NewStore()
 	begin := SeedBegin(s, "g")
 	SeedEnd(s, "e")
@@ -40,14 +40,22 @@ func TestExploringRejectsFactWrites(t *testing.T) {
 	record := toolByName(list, "record_fact")
 	addIntent := toolByName(list, "add_intent")
 	report := toolByName(list, "report_finding")
-	if _, err := call(t, record, map[string]any{"summary": "f"}); err == nil {
-		t.Fatal("exploring must reject record_fact")
+	merge := toolByName(list, "merge_facts")
+	if _, err := call(t, record, map[string]any{"summary": "parser accepts integers"}); err != nil {
+		t.Fatalf("exploring should record a fact: %v", err)
 	}
 	if _, err := call(t, addIntent, map[string]any{"detail": "d", "acceptance": "a", "falsifier": "f", "priority": 5}); err == nil {
 		t.Fatal("execute must reject add_intent")
 	}
 	if _, err := call(t, report, map[string]any{"summary": "solved", "evidence": "repro"}); err != nil {
 		t.Fatalf("report_finding should work while exploring: %v", err)
+	}
+	if _, err := call(t, merge, map[string]any{"ids": []string{"n1", "n2"}, "detail": "merged"}); err == nil {
+		t.Fatal("exploring must leave merge_facts for the concluding beat")
+	}
+	ctx.setSession(RoleDecide, SessionDecide, "")
+	if _, err := call(t, record, map[string]any{"summary": "later"}); err == nil {
+		t.Fatal("Decide must reject record_fact")
 	}
 }
 
@@ -64,6 +72,17 @@ func TestConcludingWritesFactAndClosesIntent(t *testing.T) {
 	complete := toolByName(list, "complete_intent")
 	if _, err := call(t, record, map[string]any{"summary": "parser accepts integers"}); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := call(t, record, map[string]any{"summary": "parser accepts negative integers"}); err != nil {
+		t.Fatal(err)
+	}
+	facts := s.GetByKind(KindFact)
+	if len(facts) != 2 {
+		t.Fatalf("facts=%d", len(facts))
+	}
+	merge := toolByName(list, "merge_facts")
+	if _, err := call(t, merge, map[string]any{"ids": []string{facts[0].LocalID, facts[1].LocalID}, "detail": "parser accepts integers, including negatives"}); err != nil {
+		t.Fatalf("concluding should merge facts: %v", err)
 	}
 	if _, err := call(t, complete, map[string]any{"state": "done", "detail": "integers parse"}); err != nil {
 		t.Fatal(err)

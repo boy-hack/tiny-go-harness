@@ -27,7 +27,7 @@ func TestHTMLRendererWritesSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(data)
-	for _, want := range []string{"solve the task", "fact one", "graph-data", "begin", "bootstrap"} {
+	for _, want := range []string{"solve the task", "fact one", "graph-data", "begin", "bootstrap", "探索链路", "发现与事实"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("html missing %q", want)
 		}

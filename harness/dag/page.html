@@ -1,0 +1,679 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DAG</title>
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+<style type="text/tailwindcss">
+@import "tailwindcss";
+@custom-variant dark (&:is(.dark *));
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+}
+:root {
+  --radius: 0.625rem;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --accent: oklch(0.97 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
+}
+.dark {
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.205 0 0);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.205 0 0);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.922 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --secondary: oklch(0.269 0 0);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --accent: oklch(0.269 0 0);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
+}
+@layer base {
+  * { @apply border-border outline-ring/50; }
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+}
+</style>
+</head>
+<body>
+<div id="tw-safelist" class="hidden grid-cols-3 grid-cols-4 line-clamp-3 overflow-hidden select-none select-text whitespace-nowrap break-words cursor-grab border-blue-500 border-blue-400/80 border-amber-400/70 border-rose-500/30 border-emerald-500/50 border-transparent bg-muted text-muted-foreground bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-500/20 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/20 bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/20 bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/20 bg-violet-500/15 text-violet-600 dark:text-violet-400 border-violet-500/20 bg-slate-500/15 text-slate-600 dark:text-slate-400 border-slate-500/20 bg-slate-600 bg-indigo-500 bg-blue-500 bg-amber-500 bg-rose-500 bg-emerald-500 rotate-90 bg-background text-foreground shadow-sm"></div>
+
+<div class="flex min-h-screen flex-col bg-background">
+  <header class="sticky top-0 z-20 flex flex-col gap-3.5 border-b bg-background/95 px-5 py-4 backdrop-blur lg:px-8">
+    <div class="flex flex-wrap items-center gap-2.5">
+      <h1 id="h-goal" class="max-w-2xl truncate text-base font-semibold tracking-tight"></h1>
+      <span class="mx-0.5 h-4 w-px bg-border"></span>
+      <span id="h-status"></span>
+      <div class="ml-auto flex items-center gap-2">
+        <button id="theme" type="button" title="切换亮/暗色主题" class="inline-flex h-8 items-center whitespace-nowrap rounded-md border bg-card px-2.5 text-xs font-medium shadow-sm hover:bg-accent"></button>
+      </div>
+    </div>
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="inline-flex w-fit items-center gap-1 rounded-lg border bg-muted/60 p-1">
+        <button type="button" data-tab="graph" class="tab inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition-all bg-background text-foreground shadow-sm">
+          探索链路
+          <span id="c-nodes" class="rounded-full bg-primary/10 px-1.5 py-0 text-[10px] font-semibold tabular-nums text-primary"></span>
+        </button>
+        <button type="button" data-tab="findings" class="tab inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition-all text-muted-foreground hover:text-foreground">
+          发现与事实
+          <span id="c-evidence" class="rounded-full bg-muted-foreground/15 px-1.5 py-0 text-[10px] font-semibold tabular-nums text-muted-foreground"></span>
+        </button>
+      </div>
+      <div id="h-expected" hidden class="inline-flex max-w-md items-center gap-1.5 rounded-lg border border-emerald-500/20 bg-emerald-500/[0.06] px-3 py-1.5 text-xs text-emerald-800 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-300">
+        <span class="shrink-0 font-medium opacity-75">预期终点:</span>
+        <span id="h-expected-text" class="truncate font-medium"></span>
+      </div>
+    </div>
+  </header>
+
+  <main id="tab-graph" class="flex min-h-0 flex-1 flex-col">
+    <div id="viewport" class="relative min-h-[calc(100vh-7.5rem)] flex-1 cursor-grab select-none overflow-hidden bg-muted/30 active:cursor-grabbing">
+      <div id="tools" class="absolute top-3 left-3 z-10 flex gap-2">
+        <button id="zoom-in" type="button" class="inline-flex h-8 items-center rounded-md border bg-card px-2.5 text-xs font-medium shadow-sm hover:bg-accent">放大</button>
+        <button id="zoom-out" type="button" class="inline-flex h-8 items-center rounded-md border bg-card px-2.5 text-xs font-medium shadow-sm hover:bg-accent">缩小</button>
+        <button id="zoom-fit" type="button" class="inline-flex h-8 items-center rounded-md border bg-card px-2.5 text-xs font-medium shadow-sm hover:bg-accent">适配</button>
+      </div>
+      <div id="world" class="absolute top-0 left-0 origin-top-left"></div>
+    </div>
+  </main>
+
+  <main id="tab-findings" hidden class="mx-auto flex w-full max-w-6xl flex-col gap-5 px-5 py-5 lg:px-8">
+    <div id="stat-cards" class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4"></div>
+    <div class="flex flex-wrap items-center gap-2">
+      <div class="inline-flex rounded-lg border bg-muted/50 p-1">
+        <button type="button" data-sub="finding" class="sub inline-flex items-center gap-1.5 rounded-md bg-background px-3 py-1 text-xs font-medium text-foreground shadow-sm">关键发现 Findings <span id="n-findings" class="rounded-full bg-rose-500/15 px-1.5 py-0 text-[10px] font-semibold text-rose-600 dark:text-rose-400"></span></button>
+        <button type="button" data-sub="fact" class="sub inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium text-muted-foreground hover:text-foreground">客观事实 Facts <span id="n-facts" class="rounded-full bg-amber-500/15 px-1.5 py-0 text-[10px] font-semibold text-amber-600 dark:text-amber-400"></span></button>
+      </div>
+      <div class="relative ml-auto w-full sm:max-w-xs">
+        <input id="q" type="text" placeholder="搜索节点 ID / 摘要 / 内容" class="h-8 w-full rounded-md border bg-background pr-7 pl-3 text-xs outline-none focus:ring-2 focus:ring-ring/40">
+      </div>
+    </div>
+    <div id="evidence" class="overflow-hidden rounded-xl border bg-card shadow-sm"></div>
+  </main>
+</div>
+
+<div id="drawer" hidden class="fixed inset-0 z-50 flex justify-end bg-black/30 backdrop-blur-[1px]">
+  <div id="drawer-backdrop" class="fixed inset-0"></div>
+  <div class="relative z-10 flex h-full w-full max-w-lg flex-col border-l bg-card shadow-2xl">
+    <div class="flex items-center justify-between border-b p-4">
+      <div class="flex items-center gap-2.5">
+        <span id="d-icon" class="flex size-8 shrink-0 items-center justify-center rounded-lg text-sm font-semibold text-white shadow-sm"></span>
+        <div>
+          <div class="flex items-center gap-2">
+            <span id="d-title" class="text-sm font-semibold"></span>
+            <code id="d-id" class="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground"></code>
+          </div>
+          <div id="d-sub" class="text-xs text-muted-foreground"></div>
+        </div>
+      </div>
+      <button id="d-close" type="button" class="rounded-md px-2 py-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">关闭</button>
+    </div>
+    <div id="d-body" class="min-h-0 flex-1 select-text space-y-4 overflow-y-auto p-4"></div>
+  </div>
+</div>
+
+<script type="application/json" id="graph-data">__GRAPH_JSON__</script>
+<script>
+(function () {
+  var data = JSON.parse(document.getElementById("graph-data").textContent);
+  var nodes = data.nodes || [];
+  var edges = data.edges || [];
+  var run = data.run || {};
+  var byId = {};
+  nodes.forEach(function (n) { byId[n.local_id] = n; });
+
+  var typeMeta = {
+    begin: { label: "任务起点", mark: "起", iconBg: "bg-slate-600", chip: "bg-slate-500/15 text-slate-600 dark:text-slate-300" },
+    bootstrap: { label: "开局探测", mark: "探", iconBg: "bg-indigo-500", chip: "bg-indigo-500/15 text-indigo-600 dark:text-indigo-400" },
+    intent: { label: "假设意图", mark: "设", iconBg: "bg-blue-500", chip: "bg-blue-500/15 text-blue-600 dark:text-blue-400" },
+    subgoal: { label: "假设意图", mark: "设", iconBg: "bg-blue-500", chip: "bg-blue-500/15 text-blue-600 dark:text-blue-400" },
+    fact: { label: "客观事实", mark: "实", iconBg: "bg-amber-500", chip: "bg-amber-500/15 text-amber-600 dark:text-amber-400" },
+    finding: { label: "关键发现", mark: "现", iconBg: "bg-rose-500", chip: "bg-rose-500/15 text-rose-600 dark:text-rose-400" },
+    end: { label: "预期终点", mark: "终", iconBg: "bg-emerald-500", chip: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" }
+  };
+  var toneClasses = {
+    neutral: "bg-muted text-muted-foreground border-transparent",
+    blue: "bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-500/20",
+    green: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
+    amber: "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/20",
+    red: "bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/20",
+    violet: "bg-violet-500/15 text-violet-600 dark:text-violet-400 border-violet-500/20",
+    slate: "bg-slate-500/15 text-slate-600 dark:text-slate-400 border-slate-500/20"
+  };
+  var toneDot = { neutral: "bg-muted-foreground", blue: "bg-blue-500", green: "bg-emerald-500", amber: "bg-amber-500", red: "bg-red-500", violet: "bg-violet-500", slate: "bg-slate-500" };
+  var maps = {
+    intent: { open: ["待决", "slate"], running: ["执行中", "blue"], done: ["已证实", "green"], failed: ["已证伪", "red"], paused: ["已暂停", "amber"], inconclusive: ["未决", "amber"] },
+    exec: { pending: ["待执行", "slate"], running: ["执行中", "blue"], paused: ["已暂停", "amber"], done: ["执行完毕", "green"], failed: ["执行异常", "amber"] },
+    node: { open: ["进行中", "blue"], done: ["已确认", "green"], failed: ["已排除/作废", "red"] },
+    phase: { seed_begin_end: ["初始化", "slate"], bootstrap_running: ["Bootstrap 侦查中", "blue"], execute_running: ["Execute 验证中", "blue"], after_decide: ["Decide 规划完成", "violet"], done: ["终点达成", "green"] }
+  };
+
+  function metaOf(n) { return typeMeta[n.kind] || { label: n.kind, mark: "·", iconBg: "bg-slate-600", chip: "bg-muted text-muted-foreground" }; }
+  function text(s) { return s || ""; }
+  function el(tag, cls, value) {
+    var node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (value != null) node.textContent = value;
+    return node;
+  }
+  function statusMeta(domain, key) {
+    var row = (maps[domain] || {})[key];
+    return row ? { label: row[0], tone: row[1] } : { label: key || "—", tone: "neutral" };
+  }
+  function badge(domain, value, dot, extra) {
+    var meta = statusMeta(domain, value);
+    var span = el("span", "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium whitespace-nowrap " + toneClasses[meta.tone] + (extra ? " " + extra : ""));
+    if (dot) span.appendChild(el("span", "size-1.5 rounded-full " + toneDot[meta.tone]));
+    span.appendChild(document.createTextNode(meta.label));
+    return span;
+  }
+  function prioTone(p) { return p >= 8 ? "red" : p >= 5 ? "amber" : p >= 3 ? "blue" : "slate"; }
+  function headline(n) {
+    if (n.kind === "bootstrap") return text(n.summary) || metaOf(n).label;
+    if ((n.kind === "fact" || n.kind === "finding") && text(n.summary)) return n.summary;
+    var raw = text(n.detail).trim() || text(n.summary);
+    if (!raw) return metaOf(n).label;
+    return raw.split("\n")[0].trim();
+  }
+  function intentValue(n) {
+    if (n.exec_state === "running") return "running";
+    if (n.exec_state === "paused") return "paused";
+    if (n.state === "open" && n.exec_state === "done") return "inconclusive";
+    return n.state || "open";
+  }
+  function parseIntent(detail) {
+    var hyp = [], acceptance = "", falsifier = "", result = "", paused = "", mode = "hyp";
+    text(detail).split("\n").forEach(function (line) {
+      var t = line.trim();
+      if (/^(Acceptance:|验收条件[:：])/.test(t)) { mode = "acc"; acceptance = t.replace(/^(Acceptance:|验收条件[:：])\s*/, ""); return; }
+      if (/^(Falsifier:|证伪条件[:：])/.test(t)) { mode = "fal"; falsifier = t.replace(/^(Falsifier:|证伪条件[:：])\s*/, ""); return; }
+      if (/^(Result:|结果[:：])/.test(t)) { mode = "res"; result = t.replace(/^(Result:|结果[:：])\s*/, ""); return; }
+      if (/^Paused:/.test(t)) { mode = "pau"; paused = t.replace(/^Paused:\s*/, ""); return; }
+      if (mode === "hyp") hyp.push(line);
+      else if (mode === "acc") acceptance += "\n" + line;
+      else if (mode === "fal") falsifier += "\n" + line;
+      else if (mode === "res") result += "\n" + line;
+      else paused += "\n" + line;
+    });
+    return { hypothesis: hyp.join("\n").trim(), acceptance: acceptance.trim(), falsifier: falsifier.trim(), result: result.trim(), paused: paused.trim() };
+  }
+  function fmtTime(t) {
+    if (!t) return "";
+    var d = new Date(t);
+    if (isNaN(d.getTime())) return String(t).replace("T", " ").slice(0, 16);
+    var p = function (n) { return String(n).padStart(2, "0"); };
+    return p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+  }
+
+  var findings = nodes.filter(function (n) { return n.kind === "finding"; });
+  var facts = nodes.filter(function (n) { return n.kind === "fact" && n.state !== "failed"; });
+  var intents = nodes.filter(function (n) { return n.kind === "intent" || n.kind === "subgoal"; });
+  function count(pred) { return intents.filter(pred).length; }
+
+  var goal = document.getElementById("h-goal");
+  goal.textContent = run.goal || "(no goal)";
+  goal.title = goal.textContent;
+  var phaseKey = run.end_done ? "done" : run.phase === "bootstrap" ? "bootstrap_running" : run.phase === "execute" ? "execute_running" : run.phase === "decide" ? "after_decide" : "seed_begin_end";
+  document.getElementById("h-status").appendChild(badge("phase", phaseKey, true));
+  if (run.expected) {
+    document.getElementById("h-expected").hidden = false;
+    document.getElementById("h-expected-text").textContent = run.expected;
+    document.getElementById("h-expected").title = run.expected;
+  }
+  document.getElementById("c-nodes").textContent = String(nodes.length);
+  document.getElementById("c-evidence").textContent = String(findings.length + facts.length);
+  document.getElementById("n-findings").textContent = String(findings.length);
+  document.getElementById("n-facts").textContent = String(facts.length);
+
+  var themeBtn = document.getElementById("theme");
+  function syncTheme() { themeBtn.textContent = document.documentElement.classList.contains("dark") ? "浅色" : "深色"; }
+  try { if (localStorage.getItem("dag-theme") === "dark") document.documentElement.classList.add("dark"); } catch (err) {}
+  syncTheme();
+  themeBtn.addEventListener("click", function () {
+    document.documentElement.classList.toggle("dark");
+    syncTheme();
+    try { localStorage.setItem("dag-theme", document.documentElement.classList.contains("dark") ? "dark" : "light"); } catch (err) {}
+  });
+
+  var tab = "graph";
+  var sub = "finding";
+  function showTab(name) {
+    tab = name;
+    document.getElementById("tab-graph").hidden = name !== "graph";
+    document.getElementById("tab-findings").hidden = name !== "findings";
+    document.querySelectorAll(".tab").forEach(function (button) {
+      var on = button.getAttribute("data-tab") === name;
+      button.className = "tab inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition-all " + (on ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground");
+    });
+  }
+  document.querySelectorAll(".tab").forEach(function (button) {
+    button.addEventListener("click", function () { showTab(button.getAttribute("data-tab")); });
+  });
+
+  var nodeW = 256, nodeH = 132, colGap = 360, rowGap = 168, pad = 36;
+  var adj = {}, indeg = {}, depth = {};
+  nodes.forEach(function (n) { adj[n.local_id] = []; indeg[n.local_id] = 0; });
+  edges.forEach(function (e) {
+    if (byId[e.src] && byId[e.dst]) { adj[e.src].push(e.dst); indeg[e.dst]++; }
+  });
+  var queue = [];
+  nodes.forEach(function (n) { if (indeg[n.local_id] === 0) { depth[n.local_id] = 0; queue.push(n.local_id); } });
+  var work = {};
+  Object.keys(indeg).forEach(function (k) { work[k] = indeg[k]; });
+  while (queue.length) {
+    var u = queue.shift();
+    adj[u].forEach(function (v) {
+      var d = depth[u] + 1;
+      if (depth[v] === undefined || depth[v] < d) depth[v] = d;
+      work[v]--;
+      if (work[v] === 0) queue.push(v);
+    });
+  }
+  nodes.forEach(function (n) { if (depth[n.local_id] === undefined) depth[n.local_id] = n.depth || 0; });
+  var layers = {};
+  nodes.forEach(function (n) {
+    var d = depth[n.local_id];
+    if (!layers[d]) layers[d] = [];
+    layers[d].push(n);
+  });
+  var layerIds = Object.keys(layers).map(Number).sort(function (a, b) { return a - b; });
+  var maxLayer = 1;
+  layerIds.forEach(function (d) { maxLayer = Math.max(maxLayer, layers[d].length); });
+  var worldW = Math.max(640, layerIds.length * colGap + pad);
+  var worldH = Math.max(480, maxLayer * rowGap + pad);
+  var pos = {};
+  layerIds.forEach(function (d) {
+    layers[d].forEach(function (n, i) {
+      pos[n.local_id] = { x: pad + d * colGap, y: pad + i * rowGap + (maxLayer - layers[d].length) * rowGap / 2 };
+    });
+  });
+
+  var world = document.getElementById("world");
+  world.style.width = worldW + "px";
+  world.style.height = worldH + "px";
+  var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("width", worldW);
+  svg.setAttribute("height", worldH);
+  svg.setAttribute("class", "absolute top-0 left-0");
+  function edgeLook(e) {
+    var dst = byId[e.dst];
+    if (e.rel === "proves") return { label: "证明", color: "#10b981" };
+    if (e.rel === "derived_from") return { label: "启发", color: "#8b5cf6" };
+    if (e.rel === "spawns") return { label: "派生", color: "#3b82f6" };
+    if (e.rel === "yields" && dst && dst.kind === "finding") return { label: "推断", color: "#f43f5e" };
+    if (e.rel === "yields") return { label: "观察", color: "#f59e0b" };
+    return { label: "", color: "#64748b" };
+  }
+  function drawEdges() {
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    var maxX = worldW, maxY = worldH;
+    Object.keys(pos).forEach(function (id) {
+      maxX = Math.max(maxX, pos[id].x + nodeW + 48);
+      maxY = Math.max(maxY, pos[id].y + nodeH + 48);
+    });
+    svg.setAttribute("width", maxX);
+    svg.setAttribute("height", maxY);
+    world.style.width = maxX + "px";
+    world.style.height = maxY + "px";
+    edges.forEach(function (e) {
+      if (!pos[e.src] || !pos[e.dst]) return;
+      var a = pos[e.src], b = pos[e.dst];
+      var x1 = a.x + nodeW, y1 = a.y + 48, x2 = b.x, y2 = b.y + 48;
+      var c = Math.max(36, Math.abs(x2 - x1) / 2);
+      var look = edgeLook(e);
+      var path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", "M" + x1 + "," + y1 + " C" + (x1 + c) + "," + y1 + " " + (x2 - c) + "," + y2 + " " + x2 + "," + y2);
+      path.setAttribute("fill", "none");
+      path.setAttribute("stroke", look.color);
+      path.setAttribute("stroke-width", look.label === "证明" ? "2.2" : "1.6");
+      svg.appendChild(path);
+      if (look.label) {
+        var label = document.createElementNS("http://www.w3.org/2000/svg", "text");
+        label.setAttribute("x", (x1 + x2) / 2);
+        label.setAttribute("y", (y1 + y2) / 2 - 6);
+        label.setAttribute("fill", look.color);
+        label.setAttribute("text-anchor", "middle");
+        label.setAttribute("font-size", "10");
+        label.setAttribute("font-weight", "600");
+        label.textContent = look.label;
+        svg.appendChild(label);
+      }
+    });
+  }
+  world.appendChild(svg);
+  drawEdges();
+
+  var cards = {};
+  nodes.forEach(function (n) {
+    var p = pos[n.local_id];
+    if (!p) return;
+    var info = metaOf(n);
+    var live = n.exec_state === "running" || n.local_id === run.current_id;
+    var paused = (n.kind === "intent" || n.kind === "subgoal") && n.exec_state === "paused";
+    var border = "border-transparent";
+    if (live) border = "border-blue-400/80";
+    else if (paused) border = "border-amber-400/70";
+    else if (n.kind === "finding") border = "border-rose-500/30";
+    else if (n.kind === "end" && n.state === "done") border = "border-emerald-500/50";
+    var root = el("div", "node-card absolute w-[256px] cursor-grab select-none rounded-2xl border-2 " + border);
+    root.dataset.border = border;
+    root.style.left = p.x + "px";
+    root.style.top = p.y + "px";
+    var shell = el("div", "overflow-hidden rounded-[14px] border border-black/[0.07] bg-white shadow-sm transition-shadow hover:shadow-lg dark:border-white/10 dark:bg-neutral-900");
+    var head = el("div", "flex items-center gap-1.5 px-3 pt-2.5 pb-1.5");
+    head.appendChild(el("span", "flex size-6 shrink-0 items-center justify-center rounded-lg text-[11px] font-semibold text-white shadow-sm " + info.iconBg, info.mark));
+    head.appendChild(el("span", "grow truncate text-[13px] font-semibold text-neutral-800 dark:text-neutral-100", info.label));
+    if (n.kind === "intent" || n.kind === "subgoal") {
+      head.appendChild(el("span", "shrink-0 rounded border px-1.5 py-0 font-mono text-[10px] font-semibold tabular-nums " + toneClasses[prioTone(n.priority || 0)], "P" + (n.priority || 0)));
+      head.appendChild(el("span", "shrink-0 rounded bg-neutral-100 px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300", "D" + (n.depth || 0)));
+    } else if ((n.kind === "fact" || n.kind === "finding") && n.depth > 0) {
+      head.appendChild(el("span", "shrink-0 rounded bg-neutral-100 px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300", "D" + (n.depth || 0)));
+    }
+    shell.appendChild(head);
+    shell.appendChild(el("div", "line-clamp-3 overflow-hidden break-words px-3 pb-2 text-[12px] leading-snug text-neutral-600 dark:text-neutral-400", headline(n)));
+    var foot = el("div", "flex items-center justify-between gap-1.5 px-3 pb-2.5");
+    if (n.kind === "intent" || n.kind === "subgoal") foot.appendChild(badge("intent", intentValue(n), true, "px-1.5 py-0 text-[10px]"));
+    else if (n.kind === "end") foot.appendChild(badge("node", n.state || "open", true, "px-1.5 py-0 text-[10px]"));
+    else foot.appendChild(el("span", "rounded px-1.5 py-0.5 text-[10px] font-medium " + info.chip, info.label));
+    foot.appendChild(el("span", "shrink-0 font-mono text-[11px] font-medium text-neutral-400 dark:text-neutral-500", "#" + n.local_id));
+    shell.appendChild(foot);
+    root.appendChild(shell);
+    root.addEventListener("pointerdown", function (e) {
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      e.preventDefault();
+      nodeDrag = { id: n.local_id, x: e.clientX, y: e.clientY, ox: pos[n.local_id].x, oy: pos[n.local_id].y, moved: false };
+      root.setPointerCapture(e.pointerId);
+    });
+    root.addEventListener("pointermove", function (e) {
+      if (!nodeDrag || nodeDrag.id !== n.local_id) return;
+      var dx = (e.clientX - nodeDrag.x) / view.k;
+      var dy = (e.clientY - nodeDrag.y) / view.k;
+      if (Math.abs(e.clientX - nodeDrag.x) + Math.abs(e.clientY - nodeDrag.y) > 4) nodeDrag.moved = true;
+      pos[n.local_id].x = Math.max(8, nodeDrag.ox + dx);
+      pos[n.local_id].y = Math.max(8, nodeDrag.oy + dy);
+      root.style.left = pos[n.local_id].x + "px";
+      root.style.top = pos[n.local_id].y + "px";
+      drawEdges();
+    });
+    root.addEventListener("pointerup", function () {
+      if (!nodeDrag || nodeDrag.id !== n.local_id) return;
+      var moved = nodeDrag.moved;
+      nodeDrag = null;
+      if (!moved) openDrawer(n.local_id);
+    });
+    world.appendChild(root);
+    cards[n.local_id] = root;
+  });
+
+  var view = { x: 24, y: 24, k: 1 };
+  var drag = null;
+  var nodeDrag = null;
+  var viewport = document.getElementById("viewport");
+  function applyView() {
+    world.style.transform = "translate(" + view.x + "px," + view.y + "px) scale(" + view.k + ")";
+  }
+  function zoomAt(next, mx, my) {
+    next = Math.min(2, Math.max(0.35, next));
+    view.x = mx - (mx - view.x) * (next / view.k);
+    view.y = my - (my - view.y) * (next / view.k);
+    view.k = next;
+    applyView();
+  }
+  function fit() {
+    var rect = viewport.getBoundingClientRect();
+    var k = Math.min(1, (rect.width - 48) / worldW, (rect.height - 48) / worldH);
+    if (!isFinite(k) || k <= 0) k = 1;
+    view.k = k;
+    view.x = Math.max(16, (rect.width - worldW * k) / 2);
+    view.y = 48;
+    applyView();
+  }
+  viewport.addEventListener("pointerdown", function (e) {
+    if (e.target.closest(".node-card") || e.target.closest("#tools")) return;
+    e.preventDefault();
+    drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y };
+    viewport.setPointerCapture(e.pointerId);
+  });
+  viewport.addEventListener("pointermove", function (e) {
+    if (!drag) return;
+    view.x = drag.vx + (e.clientX - drag.x);
+    view.y = drag.vy + (e.clientY - drag.y);
+    applyView();
+  });
+  viewport.addEventListener("pointerup", function () { drag = null; });
+  viewport.addEventListener("wheel", function (e) {
+    if (tab !== "graph") return;
+    e.preventDefault();
+    var rect = viewport.getBoundingClientRect();
+    zoomAt(view.k * (e.deltaY < 0 ? 1.08 : 0.92), e.clientX - rect.left, e.clientY - rect.top);
+  }, { passive: false });
+  document.getElementById("zoom-in").addEventListener("click", function () { zoomAt(view.k + 0.12, viewport.clientWidth / 2, viewport.clientHeight / 2); });
+  document.getElementById("zoom-out").addEventListener("click", function () { zoomAt(view.k - 0.12, viewport.clientWidth / 2, viewport.clientHeight / 2); });
+  document.getElementById("zoom-fit").addEventListener("click", fit);
+  fit();
+
+  function section(cls, title, value) {
+    if (!value) return null;
+    var block = el("div", "rounded-lg border p-3 " + cls);
+    block.appendChild(el("div", "mb-1 text-xs font-semibold", title));
+    block.appendChild(el("div", "text-xs leading-relaxed whitespace-pre-wrap", value));
+    return block;
+  }
+  function openDrawer(id) {
+    var n = byId[id];
+    if (!n) return;
+    Object.keys(cards).forEach(function (key) {
+      var card = cards[key];
+      card.classList.remove("border-blue-500", card.dataset.border);
+      card.classList.add(key === id ? "border-blue-500" : card.dataset.border);
+    });
+    var info = metaOf(n);
+    var icon = document.getElementById("d-icon");
+    icon.className = "flex size-8 shrink-0 items-center justify-center rounded-lg text-sm font-semibold text-white shadow-sm " + info.iconBg;
+    icon.textContent = info.mark;
+    document.getElementById("d-title").textContent = info.label;
+    document.getElementById("d-id").textContent = "#" + n.local_id;
+    document.getElementById("d-sub").textContent = fmtTime(n.created_at);
+    var body = document.getElementById("d-body");
+    body.textContent = "";
+    var flags = el("div", "flex flex-wrap items-center gap-2");
+    if (n.kind === "intent" || n.kind === "subgoal") flags.appendChild(badge("intent", intentValue(n), true));
+    else flags.appendChild(badge("node", n.state || "open", true));
+    if (n.exec_state) flags.appendChild(badge("exec", n.exec_state, false));
+    if (n.kind === "intent" || n.kind === "subgoal" || n.priority > 0) {
+      flags.appendChild(el("span", "inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-xs font-semibold tabular-nums " + toneClasses[prioTone(n.priority || 0)], "优先级 P" + (n.priority || 0)));
+    }
+    flags.appendChild(el("span", "inline-flex items-center rounded-md border bg-muted/60 px-2 py-0.5 font-mono text-xs font-medium tabular-nums text-muted-foreground", "深度 D" + (n.depth || 0)));
+    body.appendChild(flags);
+    if (n.kind === "intent" || n.kind === "subgoal") {
+      var parts = parseIntent(n.detail);
+      [section("bg-muted/30", "待检验假设", parts.hypothesis),
+        section("border-emerald-500/25 bg-emerald-500/5", "验收条件", parts.acceptance),
+        section("border-amber-500/25 bg-amber-500/5", "证伪条件", parts.falsifier),
+        section("border-violet-500/25 bg-violet-500/5", "Decide 补充说明", n.note),
+        section("border-amber-500/25 bg-amber-500/5", "暂停说明", parts.paused),
+        section(n.state === "done" ? "border-emerald-500/30 bg-emerald-500/10" : n.state === "failed" ? "border-rose-500/30 bg-rose-500/10" : "bg-muted/40", "验证结果", parts.result)
+      ].forEach(function (block) { if (block) body.appendChild(block); });
+    } else {
+      var copy = el("button", "inline-flex items-center text-xs text-muted-foreground hover:text-foreground", "复制");
+      copy.type = "button";
+      copy.addEventListener("click", function () {
+        var value = n.detail || n.summary || "";
+        if (navigator.clipboard) navigator.clipboard.writeText(value);
+        copy.textContent = "已复制";
+      });
+      var bar = el("div", "flex items-center justify-between");
+      bar.appendChild(el("span", "text-xs font-medium text-muted-foreground", n.kind === "finding" ? "结论与复现证据" : "节点详细内容"));
+      bar.appendChild(copy);
+      body.appendChild(bar);
+      body.appendChild(el("pre", "overflow-auto rounded-lg border bg-muted/40 p-3 font-mono text-xs leading-relaxed break-all whitespace-pre-wrap", n.detail || n.summary || "（无内容）"));
+    }
+    document.getElementById("drawer").hidden = false;
+  }
+  function focusNode(id) {
+    showTab("graph");
+    openDrawer(id);
+    var p = pos[id];
+    if (!p) return;
+    var rect = viewport.getBoundingClientRect();
+    view.k = 1;
+    view.x = rect.width / 2 - (p.x + nodeW / 2);
+    view.y = rect.height / 2 - (p.y + 48);
+    applyView();
+  }
+  function closeDrawer() { document.getElementById("drawer").hidden = true; }
+  document.getElementById("d-close").addEventListener("click", closeDrawer);
+  document.getElementById("drawer-backdrop").addEventListener("click", closeDrawer);
+  document.addEventListener("keydown", function (ev) { if (ev.key === "Escape") closeDrawer(); });
+
+  function statCard(title, rows) {
+    var card = el("div", "flex flex-col justify-between rounded-xl border bg-card p-5 shadow-sm");
+    card.appendChild(el("div", "text-xs font-medium text-muted-foreground", title));
+    var grid = el("div", "mt-3 grid gap-3 text-center " + (rows.length === 4 ? "grid-cols-4" : "grid-cols-3"));
+    rows.forEach(function (row) {
+      var cell = el("div");
+      cell.appendChild(el("div", "text-2xl font-semibold tabular-nums " + row.cls, String(row.n)));
+      cell.appendChild(el("div", "mt-0.5 text-xs text-muted-foreground", row.label));
+      grid.appendChild(cell);
+    });
+    card.appendChild(grid);
+    return card;
+  }
+  var stats = document.getElementById("stat-cards");
+  var endCard = el("div", "flex flex-col justify-between rounded-xl border bg-card p-5 shadow-sm");
+  var endTop = el("div", "flex items-center justify-between text-xs text-muted-foreground");
+  endTop.appendChild(el("span", "font-medium", "探索引擎态势"));
+  endTop.appendChild(badge("phase", phaseKey, true));
+  endCard.appendChild(endTop);
+  endCard.appendChild(el("div", "mt-4 text-sm font-semibold " + (run.end_done ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"), run.end_done ? "已证明达成" : "探索验证中"));
+  stats.appendChild(endCard);
+  stats.appendChild(statCard("探索图规模", [
+    { n: findings.length, label: "关键发现", cls: "text-rose-600 dark:text-rose-400" },
+    { n: facts.length, label: "客观事实", cls: "text-amber-600 dark:text-amber-400" },
+    { n: intents.length, label: "假设意图", cls: "text-blue-600 dark:text-blue-400" }
+  ]));
+  stats.appendChild(statCard("假设检验", [
+    { n: count(function (n) { return n.state === "done"; }), label: "已证实", cls: "text-emerald-600 dark:text-emerald-400" },
+    { n: count(function (n) { return n.state === "failed"; }), label: "已证伪", cls: "text-red-600 dark:text-red-400" },
+    { n: count(function (n) { return n.exec_state === "running"; }), label: "执行中", cls: "text-blue-600 dark:text-blue-400" },
+    { n: count(function (n) { return n.exec_state === "paused"; }), label: "已暂停", cls: "text-amber-600 dark:text-amber-400" }
+  ]));
+  var latest = el("div", "flex flex-col rounded-xl border bg-card p-5 shadow-sm");
+  latest.appendChild(el("div", "text-xs font-medium text-muted-foreground", "最新发现"));
+  var latestList = findings.length ? findings : intents;
+  latestList.slice(0, 3).forEach(function (n) {
+    var button = el("button", "mt-2 flex items-center gap-2 rounded-md px-1.5 py-1 text-left text-xs hover:bg-accent");
+    button.type = "button";
+    button.appendChild(el("span", "shrink-0 font-mono text-[11px] font-semibold text-rose-600 dark:text-rose-400", "#" + n.local_id));
+    button.appendChild(el("span", "min-w-0 flex-1 truncate", headline(n)));
+    button.addEventListener("click", function () { focusNode(n.local_id); });
+    latest.appendChild(button);
+  });
+  if (!latestList.length) latest.appendChild(el("div", "mt-3 text-xs text-muted-foreground", "暂无发现"));
+  stats.appendChild(latest);
+
+  var list = document.getElementById("evidence");
+  function renderEvidence() {
+    list.textContent = "";
+    var q = document.getElementById("q").value.trim().toLowerCase();
+    var source = (sub === "finding" ? findings : facts).filter(function (n) {
+      if (!q) return true;
+      return (n.local_id + " " + text(n.summary) + " " + text(n.detail)).toLowerCase().indexOf(q) >= 0;
+    });
+    if (!source.length) {
+      list.appendChild(el("p", "px-4 py-12 text-center text-sm text-muted-foreground", q ? "没有匹配的记录。" : (sub === "finding" ? "本任务暂无确认发现。" : "本任务暂无客观事实记录。")));
+      return;
+    }
+    source.forEach(function (n, idx) {
+      var item = el("div", "border-b last:border-b-0");
+      var line = el("button", "flex w-full items-center gap-3.5 px-5 py-4 text-left text-sm hover:bg-accent/40");
+      line.type = "button";
+      var chevron = el("span", "text-muted-foreground", "›");
+      line.appendChild(chevron);
+      line.appendChild(el("span", "inline-flex shrink-0 rounded-md border px-2 py-0.5 font-mono text-xs font-semibold " + (n.kind === "finding" ? "border-rose-500/25 bg-rose-500/15 text-rose-600 dark:text-rose-400" : "border-amber-500/25 bg-amber-500/15 text-amber-600 dark:text-amber-400"), "#" + n.local_id));
+      line.appendChild(el("span", "shrink-0 rounded border bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground", "D" + (n.depth || 0)));
+      if (n.state === "failed") line.appendChild(badge("node", "failed", true));
+      line.appendChild(el("span", "min-w-0 flex-1 truncate font-medium", n.summary || headline(n)));
+      line.appendChild(el("span", "shrink-0 text-xs tabular-nums text-muted-foreground", fmtTime(n.created_at)));
+      var body = el("div", "space-y-3 bg-muted/20 px-6 pt-1 pb-5 pl-12");
+      body.hidden = !(sub === "finding" && idx === 0);
+      var jump = el("button", "rounded border bg-background px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground", "在探索图中定位 #" + n.local_id);
+      jump.type = "button";
+      jump.addEventListener("click", function () { focusNode(n.local_id); });
+      body.appendChild(jump);
+      body.appendChild(el("div", "text-xs font-medium text-muted-foreground", n.kind === "finding" ? "结论与复现证据" : "客观观察记录"));
+      body.appendChild(el("pre", "overflow-auto rounded-md border bg-background p-3.5 font-mono text-xs leading-relaxed break-all whitespace-pre-wrap", n.detail || n.summary || ""));
+      line.addEventListener("click", function () {
+        body.hidden = !body.hidden;
+        chevron.classList.toggle("rotate-90", !body.hidden);
+      });
+      item.appendChild(line);
+      item.appendChild(body);
+      list.appendChild(item);
+    });
+  }
+  document.getElementById("q").addEventListener("input", renderEvidence);
+  document.querySelectorAll(".sub").forEach(function (button) {
+    button.addEventListener("click", function () {
+      sub = button.getAttribute("data-sub");
+      document.querySelectorAll(".sub").forEach(function (other) {
+        var on = other === button;
+        other.className = "sub inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium " + (on ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground");
+      });
+      renderEvidence();
+    });
+  });
+  renderEvidence();
+})();
+</script>
+</body>
+</html>

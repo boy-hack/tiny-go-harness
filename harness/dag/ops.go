@@ -40,8 +40,8 @@ func SeedBootstrap(store *Store, beginID string) *Node {
 		return n
 	}
 	summary := "Initial investigation"
-	detail := "Start working immediately. During exploring, report findings as soon as they are real and do not write facts or intents. " +
-		"The concluding beat writes facts and 1 to 3 intents. Do not call complete_intent; the runner closes bootstrap. " +
+	detail := "Start working immediately. During exploring, call record_fact as soon as an observation is confirmed and report findings as soon as they are real. Do not write intents. " +
+		"The concluding beat summarizes those facts, then writes 1 to 3 intents. Do not call complete_intent; the runner closes bootstrap. " +
 		"Call request_review when the goal is met. prove_end is only available in the review beat."
 	return store.AddBootstrap(summary, detail, beginID, 10)
 }

@@ -212,14 +212,14 @@ for event := range runner.Run(context.Background()) {
 ```
 
 - Bootstrap runs once. While any intent is `state=open` and `exec_state=pending`, Execute takes the highest-priority one. Otherwise Decide only edits the graph. Three Decide passes that add no pending intent finish as exhausted (`dag: no claimable work after repeated planning`).
-- Each Bootstrap or Execute session has three beats. Exploring does the work and may call `report_finding`. Concluding stops probing and writes facts. Review opens only after `request_review`, and only that beat may call `prove_end(reason)`.
+- Each Bootstrap or Execute session has three beats. Exploring does the work, calls `record_fact` as soon as an observation is confirmed, and may call `report_finding`. Concluding stops probing, then corrects or merges those facts. Review opens only after `request_review`, and only that beat may call `prove_end(reason)`.
 - The runner closes the bootstrap node. Execute closes its bound intent with `complete_intent` in the concluding beat. `state` is `done`, `failed`, or `paused`, and `detail` is required.
 - `state` is the semantic result (`open`, `done`, `failed`). `exec_state` is the scheduler state (`pending`, `running`, `paused`, `done`, `failed`). A paused intent stays open until Decide calls `resume_intent`.
 - An intent needs `detail`, `acceptance`, `falsifier`, and `priority` from 0 to 10. `based_on` accepts fact ids in state `done`. Depth comes from the parent.
 - When prompt tokens reach 85% of the context window during exploring, that beat is canceled, concluding runs, and the same intent may resume after compaction. Resumes are capped at 8.
 - `Config.Judge` checks a `prove_end` claim before the end node is accepted. A nil judge trusts the model.
 - Every mutation rewrites `<WorkDir>/graph.yaml` and `<WorkDir>/graph.md`. `Resume: true` loads `graph.yaml` instead of seeding a new graph. A node left `exec_state=running` loads as `exec_failed`.
-- `GenerateHTML` rewrites `graph.html` on every graph change. `Config.HTMLPath` overrides `<WorkDir>/graph.html`. `Runner.AddHandler` accepts a custom `dag.Handler`.
+- `GenerateHTML` rewrites `graph.html` on every graph change. The file is one detail page: run header, exploration graph, and findings. It uses the aiworker layout and loads Tailwind in the browser. `Config.HTMLPath` overrides `<WorkDir>/graph.html`. `Runner.AddHandler` accepts a custom `dag.Handler`.
 - `TaskTimeout` ends the run with status `timeout`. Other finish statuses are `done`, `exhausted`, `canceled`, and `error`.
 - See `examples/dag`. Package tests live in `harness/dag`:
 

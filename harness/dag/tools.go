@@ -127,8 +127,8 @@ func (t *toolContext) allow(name string) error {
 			return fmt.Errorf("report_finding is not available in this phase")
 		}
 	case "record_fact":
-		if phase != SessionConcluding || (role != RoleBootstrap && role != RoleExecute) {
-			return fmt.Errorf("record_fact is only available in the concluding phase")
+		if (role != RoleBootstrap && role != RoleExecute) || (phase != SessionExploring && phase != SessionConcluding) {
+			return fmt.Errorf("record_fact is only available to Bootstrap and Execute while exploring or concluding")
 		}
 	case "update_fact":
 		if phase == SessionConcluding && (role == RoleBootstrap || role == RoleExecute) {
@@ -155,7 +155,15 @@ func (t *toolContext) allow(name string) error {
 		if role != RoleExecute || phase != SessionConcluding {
 			return fmt.Errorf("complete_intent is only available to Execute in the concluding phase")
 		}
-	case "abandon_intent", "resume_intent", "merge_facts", "set_priority":
+	case "merge_facts":
+		if role == RoleDecide || phase == SessionDecide {
+			return nil
+		}
+		if phase == SessionConcluding && (role == RoleBootstrap || role == RoleExecute) {
+			return nil
+		}
+		return fmt.Errorf("merge_facts is only available while concluding or in Decide")
+	case "abandon_intent", "resume_intent", "set_priority":
 		if role != RoleDecide && phase != SessionDecide {
 			return fmt.Errorf("%s is only available in the Decide phase", name)
 		}
@@ -228,7 +236,7 @@ func (t *recordFactTool) Name() string { return "record_fact" }
 func (t *recordFactTool) Definition() tools.Tool {
 	return tools.Tool{
 		Name:        t.Name(),
-		Description: "Record a fact from the current node. Allowed only in the concluding phase.",
+		Description: "Record a confirmed fact immediately. Bootstrap and Execute may call this while exploring or concluding.",
 		Parameters: tools.ObjectSchema([]string{"summary"}, map[string]tools.Schema{
 			"summary":         tools.StringSchema("What was confirmed"),
 			"detail":          tools.StringSchema("Supporting detail"),
@@ -675,7 +683,7 @@ func (t *mergeFactsTool) Name() string { return "merge_facts" }
 func (t *mergeFactsTool) Definition() tools.Tool {
 	return tools.Tool{
 		Name:        t.Name(),
-		Description: "Merge two or more valid facts into one. Decide only. The source facts are invalidated.",
+		Description: "Merge two or more valid facts into one. Decide, or Bootstrap and Execute while concluding. The source facts are invalidated.",
 		Parameters: tools.ObjectSchema([]string{"ids", "detail"}, map[string]tools.Schema{
 			"ids":    tools.Schema{Type: "array", Description: "Fact ids", Items: &tools.Schema{Type: "string", Description: "Fact id"}},
 			"detail": tools.StringSchema("Merged fact"),
@@ -696,7 +704,16 @@ func (t *mergeFactsTool) Execute(_ context.Context, args json.RawMessage) (strin
 	if err := json.Unmarshal(args, &in); err != nil {
 		return "", fmt.Errorf("invalid arguments: %w", err)
 	}
-	n, err := t.ctx.store.MergeFacts(in.IDs, in.Detail, RoleDecide, "")
+	role, _, _ := t.ctx.session()
+	parentID := ""
+	if role != RoleDecide {
+		id, err := t.ctx.boundParent("")
+		if err != nil {
+			return "", err
+		}
+		parentID = id
+	}
+	n, err := t.ctx.store.MergeFacts(in.IDs, in.Detail, role, parentID)
 	if err != nil {
 		return "", err
 	}

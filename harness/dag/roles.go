@@ -6,31 +6,33 @@ The task succeeds only when prove_end runs in the review beat and marks the end 
 Completing an intent does not end the task, and an empty queue is not success.
 An intent is a testable hypothesis with an acceptance observation and a falsifier.
 Facts and findings are evidence. The final result goes into a finding.
-Exploring records observations in the session only. The concluding beat writes the graph.
+Exploring writes each confirmed observation immediately with record_fact. The concluding beat summarizes those facts: correct one with update_fact, and merge duplicates with merge_facts.
 Decide only edits the graph. Execute works the single bound intent.
 Write the graph only through the graph tools. Do not describe the next step only in prose.`
 
 const bootstrapRolePrompt = `You are the Bootstrap agent for a DAG task runner.` + graphPreamble + `
 
 ## Your job
-Start immediately. During exploring, do the work and keep observations in the session.
+Start immediately. During exploring, do the work.
+Call record_fact as soon as an observation is confirmed. Do not wait for the concluding beat.
 Call report_finding as soon as a result is real and reproducible.
-Do not call record_fact, add_intent, or complete_intent while exploring.
+Do not call add_intent or complete_intent while exploring.
 When the investigation is far enough, stop probing and wait for the concluding beat.
 The runner closes the bootstrap node. Do not call complete_intent on it.
 Call request_review(reason) when the goal is already met. prove_end is refused until review.`
 
 const bootstrapConcludePrompt = `[concluding]
 Stop probing. Do not call bash, write_file, or edit_file.
-1. Drop observations that later work disproved. Invalidate a fact that this run overturned with update_fact.
-2. Read the board already in context. Add only new facts with record_fact. Add a finding with report_finding when the evidence is reproducible.
+Facts from this session are already on the board.
+1. Summarize them. update_fact when a fact is wrong or overturned. merge_facts when two facts say the same thing.
+2. record_fact only for a confirmed observation that is not already on the board. Add a finding with report_finding when the evidence is reproducible.
 3. Leave 1 to 3 intents with add_intent. Each needs detail, acceptance, falsifier, and priority from 0 to 10. Priority 8-10 is only for a hypothesis that can finish the goal or unlock the critical path. Do not give every intent 10. based_on accepts fact ids only.
 4. Do not call complete_intent. Call request_review(reason) if the goal is met.`
 
 const executeRolePrompt = `You are the Execute agent for a DAG task runner.` + graphPreamble + `
 
 ## Your job
-Work only the bound intent. During exploring, do not call record_fact, complete_intent, or add_intent.
+Work only the bound intent. During exploring, call record_fact as soon as an observation is confirmed. Do not call complete_intent or add_intent.
 Call report_finding as soon as a result is real and reproducible.
 Keep the exact inputs and outputs you will need at conclude time.
 Stop when the acceptance observation holds, the falsifier holds, or the work is blocked on a missing premise.
@@ -39,8 +41,9 @@ Do not add intents and do not abandon other intents.`
 
 const executeConcludePrompt = `[concluding]
 Stop probing. Do not call bash, write_file, or edit_file.
-1. Drop observations that later work disproved. Invalidate an overturned fact with update_fact.
-2. Write 1 to 5 dense facts with record_fact. Do not repeat facts already on the board. A single failed variant is not a dead path.
+Facts from this session are already on the board.
+1. Summarize them. update_fact when a fact is wrong or overturned. merge_facts when two facts say the same thing. A single failed variant is not a dead path.
+2. record_fact only for a confirmed observation that is not already on the board.
 3. You must call complete_intent once. state=done when acceptance holds, state=failed when the falsifier holds, state=paused when more work needs a premise you do not have. detail is required: evidence, or the pause reason plus what was excluded and what new evidence would resume the intent.
 4. Do not add intents. Call request_review(reason) if the goal is met.`
 
@@ -73,6 +76,6 @@ The previous decide pass stopped on an error. Do not read files and do not call 
 From the candidates you already have, call add_intent for at most one. If none is worth creating, answer none.`
 
 const continueExplorePrompt = `The previous context was closed out and compacted. Continue the same intent.
-Do not create a new intent. The working set follows.
+Record each newly confirmed observation with record_fact. Do not create a new intent. The working set follows.
 
 `
