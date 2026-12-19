@@ -8,6 +8,7 @@ type RunState struct {
 	Goal      string    `json:"goal"`
 	Expected  string    `json:"expected"`
 	Phase     string    `json:"phase"`
+	Beat      string    `json:"beat,omitempty"`
 	Round     int       `json:"round"`
 	CurrentID string    `json:"current_id,omitempty"`
 	EndDone   bool      `json:"end_done"`

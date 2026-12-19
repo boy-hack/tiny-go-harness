@@ -57,7 +57,9 @@ func (AgentEvent) event() {}
 // RunEnd is the terminal event. Success is true only when the end node was
 // proved by a finding.
 type RunEnd struct {
-	Success    bool
+	Success bool
+	// Status is done, exhausted, timeout, canceled, or error.
+	Status     string
 	Goal       string
 	Summary    string
 	HTMLPath   string

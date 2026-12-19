@@ -150,7 +150,7 @@ const pageTemplate = `<!doctype html>
   };
 
   document.getElementById('h-goal').textContent = run.goal || '(no goal)';
-  document.getElementById('h-phase').textContent = 'phase: ' + (run.phase || '-');
+  document.getElementById('h-phase').textContent = 'phase: ' + (run.phase || '-') + (run.beat ? '/' + run.beat : '');
   document.getElementById('h-round').textContent = 'round: ' + (run.round || 0);
   var endEl = document.getElementById('h-end');
   endEl.textContent = run.end_done ? 'end: proved' : 'end: open';
@@ -308,7 +308,7 @@ const pageTemplate = `<!doctype html>
     t3.setAttribute('fill', tc);
     t3.setAttribute('font-size', 10);
     t3.setAttribute('opacity', 0.85);
-    t3.textContent = n.state + (n.priority ? ' · p' + n.priority : '');
+    t3.textContent = n.state + (n.exec_state ? '/' + n.exec_state : '') + (n.priority ? ' · p' + n.priority : '');
     g.appendChild(t3);
     svg.appendChild(g);
   });

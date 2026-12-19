@@ -38,53 +38,40 @@ func dagToolUse(id, name string, args map[string]any) llm.Message {
 	}}}
 }
 
-func dagCurrentID(req llm.Request) string {
+func dagRequestText(req llm.Request) string {
+	var b strings.Builder
 	for _, m := range req.Messages {
-		if m.Role == llm.RoleUser && !m.IsToolResult() {
-			txt := m.Text()
-			if i := strings.Index(txt, "Current node id:"); i >= 0 {
-				return strings.TrimSpace(txt[i+len("Current node id:"):])
-			}
-		}
+		b.WriteString(m.Text())
+		b.WriteByte('\n')
 	}
-	return ""
-}
-
-func dagToolResultID(req llm.Request) string {
-	for i := len(req.Messages) - 1; i >= 0; i-- {
-		m := req.Messages[i]
-		if !m.IsToolResult() {
-			continue
-		}
-		for _, block := range m.Content {
-			if block.Type != llm.BlockToolResult || len(block.Content) == 0 {
-				continue
-			}
-			var parsed map[string]any
-			if err := json.Unmarshal([]byte(block.Content[0].Text), &parsed); err != nil {
-				continue
-			}
-			if id, _ := parsed["id"].(string); id != "" {
-				return id
-			}
-		}
-	}
-	return ""
+	return b.String()
 }
 
 func TestRunDAGSuiteSucceeds(t *testing.T) {
+	var reviewCalls int
 	provider := &dagScriptedProvider{step: func(count int, req llm.Request) llm.Message {
+		blob := dagRequestText(req)
+		switch {
+		case strings.Contains(blob, "[review]"):
+			reviewCalls++
+			if reviewCalls == 1 {
+				return dagToolUse("t-prove", "prove_end", map[string]any{
+					"reason": "the validation command passes",
+				})
+			}
+			return textMessage("reviewed", llm.Usage{})
+		case strings.Contains(blob, "[concluding]"):
+			return textMessage("concluded", llm.Usage{})
+		}
 		switch count {
 		case 1:
 			return dagToolUse("t1", "report_finding", map[string]any{
-				"summary": "solved", "evidence": "reproducible", "intent_id": dagCurrentID(req),
+				"summary": "solved", "evidence": "reproducible",
 			})
 		case 2:
-			return dagToolUse("t2", "prove_end", map[string]any{
-				"reason": "done", "intent_id": dagToolResultID(req),
-			})
+			return dagToolUse("t2", "request_review", map[string]any{"reason": "goal met"})
 		default:
-			return textMessage("done", llm.Usage{})
+			return textMessage("stop exploring", llm.Usage{})
 		}
 	}}
 	runner := Runner{

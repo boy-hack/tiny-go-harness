@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/boy-hack/tiny-go-harness/dag"
+	"github.com/boy-hack/tiny-go-harness/harness/dag"
 	"github.com/boy-hack/tiny-go-harness/llm"
 	"github.com/boy-hack/tiny-go-harness/tools"
 )
@@ -345,7 +345,7 @@ func (r SWEDAGRunner) generateOne(parent context.Context, instance SWEDAGInstanc
 		Judge:             judge,
 		RoleTurns:         roleTurns,
 		TracePath:         options.TracePath,
-		ExtraInstructions: "Solve the supplied repository issue. Do not inspect git remotes, later commits, pull requests, or online solutions. Do not modify tests unless the issue explicitly requires it. Do not commit or revert changes. Leave the working tree with the source patch, then call report_finding with reproducible evidence and call prove_end with that finding.",
+		ExtraInstructions: "Solve the supplied repository issue. Do not inspect git remotes, later commits, pull requests, or online solutions. Do not modify tests unless the issue explicitly requires it. Do not commit or revert changes. Leave the working tree with the source patch, call report_finding with reproducible evidence, then request_review. prove_end runs only in the review beat and takes a reason.",
 	})
 	if err != nil {
 		result.Error = err.Error()

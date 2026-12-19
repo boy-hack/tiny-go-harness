@@ -7,8 +7,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/boy-hack/tiny-go-harness/dag"
 	"github.com/boy-hack/tiny-go-harness/harness"
+	"github.com/boy-hack/tiny-go-harness/harness/dag"
 	"github.com/boy-hack/tiny-go-harness/llm"
 	"github.com/boy-hack/tiny-go-harness/llm/provider"
 	"github.com/boy-hack/tiny-go-harness/tools"
@@ -87,10 +87,9 @@ func run() error {
 	if end.Error != nil {
 		fmt.Printf(" 错误=%v", end.Error)
 	}
+	fmt.Printf("\n[DAG] 图状态: %s\n", filepath.Join(workDir, "graph.yaml"))
 	if end.HTMLPath != "" {
-		fmt.Printf("\n[DAG] 图快照: %s\n", end.HTMLPath)
-	} else {
-		fmt.Println()
+		fmt.Printf("[DAG] 图快照: %s\n", end.HTMLPath)
 	}
 	if end.Error != nil && !end.Success {
 		return end.Error

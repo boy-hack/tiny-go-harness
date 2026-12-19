@@ -1,51 +1,51 @@
 # Terminal-Bench adapter
 
-本目录把 `tiny-go-harness` 作为 [Terminal-Bench](https://github.com/laude-institute/terminal-bench) 的自定义 agent 接入 [Harbor](https://github.com/laude-institute/harbor) 评测框架。
+This directory connects `tiny-go-harness` to [Harbor](https://github.com/laude-institute/harbor) as a custom agent for [Terminal-Bench](https://github.com/laude-institute/terminal-bench).
 
-## 工作原理
+## How it works
 
-Terminal-Bench 的每道题运行在 Linux 容器里，Harbor 负责拉起容器、注入 `instruction`，并在结束后读取 agent 输出做判分。本适配器：
+Each Terminal-Bench task runs in a Linux container. Harbor starts the container, injects the `instruction`, and grades the agent output after the run. This adapter:
 
-1. 把预编译的 `tiny-agent` Linux 二进制上传进容器；
-2. 在容器内运行 `tiny-agent --instruction <题目指令>`，经模型端点执行 harness agent 循环；
-3. 把最终输出写入 `/logs/agent/tiny-agent.log`，由 Harbor 回读。
+1. Uploads a prebuilt `tiny-agent` Linux binary into the container.
+2. Runs `tiny-agent --instruction <task instruction>` inside the container. The process calls the model endpoint and runs the harness loop.
+3. Writes the final output to `/logs/agent/tiny-agent.log` for Harbor to read back.
 
-## 前置条件
+## Requirements
 
-- Docker Desktop（或 Linux 上的 Docker + `--add-host host.docker.internal:host-gateway`）
-- 已安装 Harbor CLI
-- 一个容器内可访问的 OpenAI 兼容模型端点（默认 `http://host.docker.internal:3425/v1`，对应宿主机的 `http://127.0.0.1:3425/v1`）
+- Docker Desktop, or Docker on Linux with `--add-host host.docker.internal:host-gateway`.
+- The Harbor CLI.
+- An OpenAI-compatible model endpoint reachable from inside the container. The default is `http://host.docker.internal:3425/v1`, which maps to `http://127.0.0.1:3425/v1` on the host.
 
-## 步骤
+## Steps
 
-1. 交叉编译 Linux 二进制：
+1. Cross-compile the Linux binary:
 
    ```sh
    GOOS=linux GOARCH=amd64 go build -o examples/tbench/bin/tiny-agent ./examples/tbench
    ```
 
-2. 准备一道 Terminal-Bench 任务（`task.toml` 含 `instruction` 字段）。
+2. Prepare a Terminal-Bench task. `task.toml` must contain an `instruction` field.
 
-3. 运行评测：
+3. Run the evaluation:
 
    ```sh
    harbor run -p path/to/task.toml -m openai/gpt-5 \
      --agent-import-path bench.harbor.tiny_harness_agent:TinyHarnessAgent
    ```
 
-   将 `bench` 换成本仓库在你机器上的 Python 包名，或直接给 `--agent-import-path` 传本文件路径。
+   Replace `bench` with the Python package name of this repository on your machine, or pass the file path directly to `--agent-import-path`.
 
-## 配置
+## Configuration
 
-| 环境变量 | 默认值 | 说明 |
+| Variable | Default | Meaning |
 | --- | --- | --- |
-| `TINY_HARNESS_BASE_URL` | `http://host.docker.internal:3425/v1` | 容器内访问宿主模型端点的地址 |
-| `TINY_HARNESS_API_KEY` | `local` | API Key |
-| `TINY_HARNESS_MODEL` | `group/free` | 模型名 |
-| `TINY_HARNESS_BINARY` | `examples/tbench/bin/tiny-agent` | 宿主机上的预编译二进制路径 |
-| `TINY_HARNESS_INSTALL_COMMAND` | 空 | 若提供，跳过二进制上传，直接在容器内执行该命令安装 |
+| `TINY_HARNESS_BASE_URL` | `http://host.docker.internal:3425/v1` | Model endpoint as seen from inside the container |
+| `TINY_HARNESS_API_KEY` | `local` | API key |
+| `TINY_HARNESS_MODEL` | `group/free` | Model name |
+| `TINY_HARNESS_BINARY` | `examples/tbench/bin/tiny-agent` | Prebuilt binary path on the host |
+| `TINY_HARNESS_INSTALL_COMMAND` | empty | When set, skip the binary upload and run this command inside the container |
 
-## 注意
+## Notes
 
-- 该适配器不重写 Terminal-Bench 的容器编排，判分仍由官方 runner 完成。
-- 在 Linux 宿主上，容器默认无法访问 `host.docker.internal`，需要运行 Harbor 时加 `--add-host host.docker.internal:host-gateway`，或把 `TINY_HARNESS_BASE_URL` 指向宿主网关 IP（如 `http://172.17.0.1:3425/v1`）。
+- This adapter does not replace Terminal-Bench container orchestration. The official runner still grades the result.
+- On a Linux host the container cannot reach `host.docker.internal` by default. Pass `--add-host host.docker.internal:host-gateway` to Harbor, or set `TINY_HARNESS_BASE_URL` to the host gateway IP, for example `http://172.17.0.1:3425/v1`.

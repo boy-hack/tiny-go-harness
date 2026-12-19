@@ -39,24 +39,11 @@ func SeedBootstrap(store *Store, beginID string) *Node {
 	for _, n := range store.GetByKind(KindBootstrap) {
 		return n
 	}
-	summary := "Initial investigation and handoff to decidable Sub Goals"
-	detail := "Start working immediately; you may call add_subgoal and execute in this turn. " +
-		"If the goal is directly provable, call prove_end; otherwise leave 1 to 3 decidable Sub Goals and call complete_intent on yourself."
+	summary := "Initial investigation"
+	detail := "Start working immediately. During exploring, report findings as soon as they are real and do not write facts or intents. " +
+		"The concluding beat writes facts and 1 to 3 intents. Do not call complete_intent; the runner closes bootstrap. " +
+		"Call request_review when the goal is met. prove_end is only available in the review beat."
 	return store.AddBootstrap(summary, detail, beginID, 10)
-}
-
-// OriginForAddSubGoal records bootstrap provenance while the bootstrap node is
-// running, and decide otherwise.
-func OriginForAddSubGoal(store *Store, parent *Node) string {
-	if parent != nil && parent.Kind == KindBootstrap {
-		return "bootstrap"
-	}
-	for _, n := range store.GetByKind(KindBootstrap) {
-		if n.State == StateRunning {
-			return "bootstrap"
-		}
-	}
-	return "decide"
 }
 
 // RankAndCapIntents ranks intents by priority, caps to maxN, and forces one
@@ -147,7 +134,27 @@ func ApplySpawnedIntents(store *Store, intents []IntentData, sourceNodes []*Node
 		if len(created) == 0 {
 			priority = 10
 		}
-		node := store.AddIntent(intent.Summary, intent.Rationale, parent.LocalID, origin, priority)
+		acceptance := strings.TrimSpace(intent.Acceptance)
+		if acceptance == "" {
+			acceptance = strings.TrimSpace(intent.Rationale)
+		}
+		if acceptance == "" {
+			acceptance = "the observation named in the hypothesis holds"
+		}
+		falsifier := strings.TrimSpace(intent.Falsifier)
+		if falsifier == "" {
+			falsifier = "the observation named in the hypothesis does not hold"
+		}
+		node, err := store.AddIntentWithOpts(intent.Summary, parent.LocalID, origin, IntentOpts{
+			Acceptance: acceptance,
+			Falsifier:  falsifier,
+			Priority:   priority,
+			Note:       intent.Note,
+			BasedOn:    intent.BasedOn,
+		})
+		if err != nil {
+			continue
+		}
 		created = append(created, node)
 	}
 	return created

@@ -194,12 +194,11 @@ Compaction uses the configured provider when a summary is required. Model output
 
 ## DAG Mode
 
-The `dag` package adds a directed-graph-of-agency run mode where the graph, not
-the conversation, is the source of truth. A run succeeds only when the end node
-is proved by a finding (`prove_end(finding id)`), never when the model merely
-claims it is done.
+`harness/dag` runs a task as a directed graph. The graph is the source of truth. A run succeeds only when `prove_end` runs in the review beat and marks the end node done.
 
 ```go
+import "github.com/boy-hack/tiny-go-harness/harness/dag"
+
 runner, err := dag.NewRunner(dag.Config{
     Provider:     model,
     Tools:        tools.NewRegistry(tools.Local(workDir)...),
@@ -208,20 +207,25 @@ runner, err := dag.NewRunner(dag.Config{
     GenerateHTML: true, // live, self-contained graph snapshot
 })
 for event := range runner.Run(context.Background()) {
-    // switch on dag.Seeded, dag.PhaseStarted, dag.GraphUpdated, dag.RunEnd, ...
+    // dag.Seeded, dag.PhaseStarted, dag.GraphUpdated, dag.RunEnd, ...
 }
 ```
 
-- Three phases: Bootstrap starts by doing, Execute claims exactly one Sub Goal,
-  and Decide only edits the graph.
-- Graph tools (`record_fact`, `report_finding`, `add_subgoal`, `complete_intent`,
-  `prove_end`, `list_open_intents`, `abandon_intent`, `set_priority`, ...) are
-  the only way to mutate state; per-phase permissions are enforced by the
-  runner.
-- `GenerateHTML` enables a live `graph.html` rewrite on every graph change. Set
-  `Config.HTMLPath` to override the default `<WorkDir>/graph.html`, or register
-  a custom `dag.Handler` via `Runner.AddHandler` to drive your own snapshots.
-- See `examples/dag` for a runnable example.
+- Bootstrap runs once. While any intent is `state=open` and `exec_state=pending`, Execute takes the highest-priority one. Otherwise Decide only edits the graph. Three Decide passes that add no pending intent finish as exhausted (`dag: no claimable work after repeated planning`).
+- Each Bootstrap or Execute session has three beats. Exploring does the work and may call `report_finding`. Concluding stops probing and writes facts. Review opens only after `request_review`, and only that beat may call `prove_end(reason)`.
+- The runner closes the bootstrap node. Execute closes its bound intent with `complete_intent` in the concluding beat. `state` is `done`, `failed`, or `paused`, and `detail` is required.
+- `state` is the semantic result (`open`, `done`, `failed`). `exec_state` is the scheduler state (`pending`, `running`, `paused`, `done`, `failed`). A paused intent stays open until Decide calls `resume_intent`.
+- An intent needs `detail`, `acceptance`, `falsifier`, and `priority` from 0 to 10. `based_on` accepts fact ids in state `done`. Depth comes from the parent.
+- When prompt tokens reach 85% of the context window during exploring, that beat is canceled, concluding runs, and the same intent may resume after compaction. Resumes are capped at 8.
+- `Config.Judge` checks a `prove_end` claim before the end node is accepted. A nil judge trusts the model.
+- Every mutation rewrites `<WorkDir>/graph.yaml` and `<WorkDir>/graph.md`. `Resume: true` loads `graph.yaml` instead of seeding a new graph. A node left `exec_state=running` loads as `exec_failed`.
+- `GenerateHTML` rewrites `graph.html` on every graph change. `Config.HTMLPath` overrides `<WorkDir>/graph.html`. `Runner.AddHandler` accepts a custom `dag.Handler`.
+- `TaskTimeout` ends the run with status `timeout`. Other finish statuses are `done`, `exhausted`, `canceled`, and `error`.
+- See `examples/dag`. Package tests live in `harness/dag`:
+
+```sh
+go test ./harness/dag ./eval
+```
 
 ## Skills and MCP
 
@@ -239,22 +243,26 @@ go run ./examples/claw
 
 ## Benchmark
 
-`eval` runs outcome-based benchmarks without changing the agent loop. Every case gets a separate workspace, a new agent, and an independent validation command. The benchmark surface is split into two blocks:
+`eval` runs outcome-based benchmarks without changing the agent loop. Every case gets a separate workspace, a new agent, and an independent validation command. The benchmark surface has two blocks:
 
-- **性能块（确定性开销）**：`cmd/perf` 用确定性 provider 测 harness 本身的开销，不依赖模型或网络。
-- **能力块（真实模型）**：`cmd/bench` 统一入口，按 `-suite` 跑 micro / swebench / tbench 三套能力基准，并采集真实 token、缓存命中率与恢复成本。
+- **Performance.** `cmd/perf` measures harness overhead with a deterministic provider. It does not call a model or the network.
+- **Capability.** `cmd/bench` runs a real model. `-suite` selects `micro`, `dag`, `swebench`, `swebench-dag`, or `tbench`, and the report records tokens, cache rates, and recovery cost.
 
-### 统一入口 `cmd/bench`
+### `cmd/bench`
 
-一个命令按需选择测试集：
+One command selects the suite:
 
 ```sh
 go run ./cmd/bench -suite micro
+go run ./cmd/bench -suite dag
 go run ./cmd/bench -suite swebench -limit 1
+go run ./cmd/bench -suite swebench-dag -limit 1
 go run ./cmd/bench -suite tbench
 ```
 
-默认模型与端点为 `group/free` @ `http://127.0.0.1:3425/v1`，可用 `-model`、`-base-url`、`-api-key` 覆盖。`-suite micro` 是默认值，包含两道 Go-test-backed 用例（`config_edit`、`code_generation`），覆盖「改配置跑测试」和「读代码写表驱动测试」两类微能力；`-suite tbench` 只打印 Docker + Harbor 的接入步骤，不在此进程内编排容器。
+The default model and endpoint are `group/free` at `http://127.0.0.1:3425/v1`. Override them with `-model`, `-base-url`, and `-api-key`, or with `TINY_HARNESS_MODEL` / `OPENAI_MODEL`, `TINY_HARNESS_BASE_URL` / `OPENAI_BASE_URL`, and `TINY_HARNESS_API_KEY` / `OPENAI_API_KEY`.
+
+`-suite micro` is the default. It has two Go-test-backed cases, `config_edit` and `code_generation`. `-suite dag` runs the same style of task through `harness/dag`: the case passes only when `prove_end` is accepted in the review beat. `-suite swebench-dag` solves SWE-bench instances in DAG mode and grades each claim with the official Docker harness. `-suite tbench` prints the Docker and Harbor steps. It does not start containers in this process.
 
 The command streams a result after each case and writes a complete JSON report to `benchmark-results/`. Workspaces default to `benchmark-workspaces/`; passing `-keep=false` removes successful workspaces. Failed workspaces are always retained for inspection. A failed case does not stop the suite, but the command exits non-zero after writing the report.
 
@@ -263,13 +271,13 @@ Each result reports:
 - Pass/fail, failure stage, validation output, and workspace path.
 - Total, agent, and validation wall-clock durations, plus agent turns.
 - Input, output, cache-read, cache-write, reasoning, and total tokens. `total` is input + output + cache-read + cache-write; reasoning is already part of output and is not added twice.
-- 缓存命中率 = cache-read / (cache-read + cache-write)；缓存服务占比 = cache-read / (input + cache-read)。
+- Cache hit rate is cache-read / (cache-read + cache-write). Cache share of the prompt is cache-read / (input + cache-read).
 - Calls, failures, and cumulative duration for every tool, plus aggregate tool calls.
 - Provider retries, compactions, and turns/tokens/time spent recovering after the first tool failure.
 
 The default fixtures are written in Go and validated with `go test`, so they work on Windows and Linux. Custom cases may use `ValidateCommand` as an argument vector, or `ValidateScript` with PowerShell on Windows and `sh` elsewhere. Token counts are reported exactly as supplied by the provider; no monetary cost is inferred without model pricing. Run a suite repeatedly before comparing prompt or engine changes because model behavior is probabilistic.
 
-### 性能块（确定性开销）
+### Performance
 
 Inspired by DeepSeek Harness's benchmark design, `cmd/perf` measures the production Harness loop with a deterministic provider and real local tools. No model or network service is used, so it isolates harness overhead from model latency:
 
@@ -281,9 +289,9 @@ Each scenario runs in five fresh child processes with private temporary fixtures
 
 These are diagnostic baselines, not universal cross-machine limits. Compare reports measured on the same idle machine and do not run builds or other benchmarks concurrently.
 
-### 能力块：SWE-bench 补丁生成
+### SWE-bench patch generation
 
-`cmd/bench -suite swebench`（或独立入口 `cmd/swebench`）accepts official-style JSON or JSONL task data and generates an official-format predictions file while collecting per-task metrics:
+`cmd/bench -suite swebench` (or the dedicated `cmd/swebench` entry) accepts official-style JSON or JSONL task data and writes an official-format predictions file while collecting per-task metrics:
 
 ```sh
 go run ./cmd/swebench -data path/to/swe-bench-lite.json -instance sympy__sympy-20590
@@ -305,9 +313,9 @@ To automate the grading step (requires Docker and `pip install swebench`), use t
 python cmd/swebench/evaluate.py --predictions benchmark-results/swebench-<run>.predictions.jsonl
 ```
 
-### 能力块：Terminal-Bench 适配器
+### Terminal-Bench adapter
 
-`examples/tbench` 提供 Harbor 自定义 agent 适配器，把预编译的 `tiny-agent` Linux 二进制上传进 Terminal-Bench 容器后跑 harness 循环。判分仍由官方 runner 完成：
+`examples/tbench` is a Harbor custom-agent adapter. It uploads a prebuilt `tiny-agent` Linux binary into the Terminal-Bench container and runs the harness loop there. The official runner still grades the result:
 
 ```sh
 GOOS=linux GOARCH=amd64 go build -o examples/tbench/bin/tiny-agent ./examples/tbench
@@ -315,28 +323,28 @@ harbor run -p path/to/task.toml -m openai/gpt-5 \
   --agent-import-path bench.harbor.tiny_harness_agent:TinyHarnessAgent
 ```
 
-容器内默认经 `http://host.docker.internal:3425/v1` 访问宿主机模型端点；Linux 宿主需要 `--add-host host.docker.internal:host-gateway` 或改用宿主网关 IP。完整说明见 `examples/tbench/README.md`。
+Inside the container the default model endpoint is `http://host.docker.internal:3425/v1`. On a Linux host, pass `--add-host host.docker.internal:host-gateway` or point the base URL at the host gateway IP. See `examples/tbench/README.md`.
 
 ## Project Layout
 
 ```text
-cmd/bench/      Unified benchmark CLI (micro / swebench / tbench)
-cmd/swebench/   Dedicated SWE-bench patch generation CLI
-cmd/perf/       Fresh-process deterministic performance measurements
-examples/claw/  Minimal executable example
-examples/dag/   Directed-graph run mode example
+cmd/bench/       Unified benchmark CLI (micro / dag / swebench / swebench-dag / tbench)
+cmd/swebench/    Dedicated SWE-bench patch generation CLI
+cmd/perf/        Fresh-process deterministic performance measurements
+examples/claw/   Minimal executable example
+examples/dag/    Directed-graph run mode example
 examples/tbench/ Terminal-Bench Harbor adapter and containerized agent CLI
-eval/           Benchmark runner, metrics, and run helpers
-harness/        Agent loop, events, history, and subagent orchestration
-harness/goal/   Goal controller, judge, and audit store
-harness/mcp/    MCP client and transports
-harness/skills/ Skill discovery and loading
-dag/            Directed-graph run mode, graph store, graph tools, HTML renderer
-llm/            Provider interface and provider-neutral message types
-llm/provider/   Model API implementations
-tools/          Local, MCP, skill, and subagent tool adapters
-compaction/     Compaction interface and built-in algorithms
-internal/       Private transport and prompt assembly
+eval/            Benchmark runner, metrics, and run helpers
+harness/         Agent loop, events, history, and subagent orchestration
+harness/dag/     Directed-graph run mode, graph store, graph tools, HTML renderer
+harness/goal/    Goal controller, judge, and audit store
+harness/mcp/     MCP client and transports
+harness/skills/  Skill discovery and loading
+llm/             Provider interface and provider-neutral message types
+llm/provider/    Model API implementations
+tools/           Local, MCP, skill, and subagent tool adapters
+compaction/      Compaction interface and built-in algorithms
+internal/        Private transport and prompt assembly
 ```
 
 ## Development

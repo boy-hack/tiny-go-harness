@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/boy-hack/tiny-go-harness/dag"
+	"github.com/boy-hack/tiny-go-harness/harness/dag"
 	"github.com/boy-hack/tiny-go-harness/llm"
 	"github.com/boy-hack/tiny-go-harness/tools"
 )

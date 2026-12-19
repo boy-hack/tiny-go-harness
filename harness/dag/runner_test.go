@@ -106,30 +106,50 @@ func TestRunnerFailsOnEmptyGraph(t *testing.T) {
 }
 
 func TestRunnerProvesEnd(t *testing.T) {
+	var reviewCalls int
 	p := &scriptedProvider{step: func(count int, req llm.Request) llm.Message {
+		blob := requestText(req)
+		switch {
+		case strings.Contains(blob, "[review]"):
+			reviewCalls++
+			if reviewCalls == 1 {
+				return toolUseMsg("t-prove", "prove_end", map[string]any{"reason": "the expected result holds"})
+			}
+			return textMsg("reviewed")
+		case strings.Contains(blob, "[concluding]"):
+			return textMsg("concluded")
+		}
 		switch count {
 		case 1:
 			return toolUseMsg("t1", "report_finding", map[string]any{
-				"summary": "solved", "evidence": "reproducible", "intent_id": currentIDFrom(req),
+				"summary": "solved", "evidence": "reproducible",
 			})
 		case 2:
-			return toolUseMsg("t2", "prove_end", map[string]any{
-				"reason": "evidence proves goal", "intent_id": toolResultID(req),
-			})
+			return toolUseMsg("t2", "request_review", map[string]any{"reason": "goal met"})
 		default:
-			return textMsg("done")
+			return textMsg("stop exploring")
 		}
 	}}
 	end := runToEnd(t, p, Config{Provider: p, Goal: "solve the task"})
-	if !end.Success {
-		t.Fatalf("expected success, got error %v", end.Error)
+	if !end.Success || end.Status != "done" {
+		t.Fatalf("expected success, status=%s err=%v", end.Status, end.Error)
 	}
+}
+
+func requestText(req llm.Request) string {
+	var b strings.Builder
+	for _, m := range req.Messages {
+		b.WriteString(m.Text())
+		b.WriteByte('\n')
+	}
+	return b.String()
 }
 
 func TestRunnerDecideExcludesMutatingWorkspaceTools(t *testing.T) {
 	var decideTools []string
 	p := &scriptedProvider{step: func(count int, req llm.Request) llm.Message {
-		if count == 2 {
+		blob := requestText(req)
+		if strings.Contains(blob, "You are the Decide agent") && !strings.Contains(blob, "[decide-converge]") && len(decideTools) == 0 {
 			for _, tool := range req.Tools {
 				decideTools = append(decideTools, tool.Name)
 			}
@@ -155,5 +175,67 @@ func TestRunnerDecideExcludesMutatingWorkspaceTools(t *testing.T) {
 	}
 	if !hasRead {
 		t.Fatalf("PhaseDecide should retain read_file, tools=%v", decideTools)
+	}
+}
+
+func TestRunnerWatermarkStartsConcluding(t *testing.T) {
+	var sawConclude bool
+	p := &scriptedProvider{step: func(_ int, req llm.Request) llm.Message {
+		if strings.Contains(requestText(req), "[concluding]") {
+			sawConclude = true
+		}
+		msg := textMsg("ok")
+		msg.Usage.Input = 90_000
+		return msg
+	}}
+	end := runToEnd(t, p, Config{
+		Provider: p, Goal: "solve", ContextWindow: 100_000, MaxEmptyRounds: 1,
+	})
+	if !sawConclude {
+		t.Fatal("high context watermark should enter the concluding beat")
+	}
+	if end.Success {
+		t.Fatal("watermark alone is not success")
+	}
+}
+
+func TestRunnerResumeSkipsPausedIntent(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore()
+	begin := SeedBegin(s, "resume goal")
+	SeedEnd(s, "expected")
+	boot := SeedBootstrap(s, begin.LocalID)
+	if err := s.MarkRunning(boot.LocalID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CompleteBootstrap(boot.LocalID); err != nil {
+		t.Fatal(err)
+	}
+	paused := addIntent(t, s, "wait for schema", begin.LocalID, 8)
+	if err := s.MarkRunning(paused.LocalID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ConcludeIntentChecked(paused.LocalID, ExecPaused, "schema missing"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WriteYAML(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	var executed []string
+	p := &scriptedProvider{step: func(_ int, req llm.Request) llm.Message {
+		if id := currentIDFrom(req); id != "" && !strings.Contains(requestText(req), "You are the Decide agent") {
+			executed = append(executed, id)
+		}
+		return textMsg("idle")
+	}}
+	end := runToEnd(t, p, Config{Provider: p, WorkDir: dir, Resume: true, MaxEmptyRounds: 1})
+	if end.Success {
+		t.Fatal("paused graph must not succeed by itself")
+	}
+	for _, id := range executed {
+		if id == paused.LocalID {
+			t.Fatal("paused intent was executed")
+		}
 	}
 }

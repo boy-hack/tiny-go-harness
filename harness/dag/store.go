@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Store is an in-memory directed exploration graph. It is safe for concurrent
@@ -18,6 +19,7 @@ type Store struct {
 
 	changeMu sync.Mutex
 	onChange func()
+	workDir  string
 }
 
 // NewStore returns an empty graph store.
@@ -25,9 +27,16 @@ func NewStore() *Store {
 	return &Store{nodes: make(map[string]*Node)}
 }
 
+// SetWorkDir makes every mutation rewrite graph.yaml and graph.md in dir.
+// An empty dir disables disk snapshots.
+func (s *Store) SetWorkDir(dir string) {
+	s.changeMu.Lock()
+	s.workDir = strings.TrimSpace(dir)
+	s.changeMu.Unlock()
+}
+
 // SetOnChange registers a callback invoked after every mutation. The callback
-// runs outside the store lock, so it may safely read the store. Passing nil
-// disables notifications. It is intended for live snapshots such as HTML.
+// runs outside the store lock. Passing nil disables notifications.
 func (s *Store) SetOnChange(fn func()) {
 	s.changeMu.Lock()
 	s.onChange = fn
@@ -37,13 +46,18 @@ func (s *Store) SetOnChange(fn func()) {
 func (s *Store) notify() {
 	s.changeMu.Lock()
 	fn := s.onChange
+	dir := s.workDir
 	s.changeMu.Unlock()
+	if dir != "" {
+		_ = s.WriteYAML(dir)
+		_ = s.WriteMarkdown(dir)
+	}
 	if fn != nil {
 		fn()
 	}
 }
 
-func (s *Store) nextID() string {
+func (s *Store) nextIDLocked() string {
 	s.seq++
 	return fmt.Sprintf("n%d", s.seq)
 }
@@ -56,10 +70,28 @@ func (s *Store) AddNode(kind NodeKind, state, origin, summary, detail string, pr
 // AddNodeExtra adds a node with extra fields.
 func (s *Store) AddNodeExtra(kind NodeKind, state, origin, summary, detail string, priority int, extra map[string]interface{}) *Node {
 	s.mu.Lock()
+	node := s.addNodeLocked(kind, state, origin, summary, detail, priority, extra)
+	s.mu.Unlock()
+	s.notify()
+	return node
+}
+
+func (s *Store) addNodeLocked(kind NodeKind, state, origin, summary, detail string, priority int, extra map[string]interface{}) *Node {
+	if kind == KindSubGoal {
+		kind = KindIntent
+	}
+	exec := ExecDone
+	if IsExecutableKind(kind) {
+		exec = ExecPending
+		if state == "" {
+			state = StateOpen
+		}
+	}
 	node := &Node{
-		LocalID:   s.nextID(),
+		LocalID:   s.nextIDLocked(),
 		Kind:      kind,
 		State:     state,
+		ExecState: exec,
 		Origin:    origin,
 		Summary:   summary,
 		Detail:    detail,
@@ -68,8 +100,6 @@ func (s *Store) AddNodeExtra(kind NodeKind, state, origin, summary, detail strin
 		CreatedAt: time.Now(),
 	}
 	s.nodes[node.LocalID] = node
-	s.mu.Unlock()
-	s.notify()
 	return node
 }
 
@@ -84,7 +114,7 @@ func (s *Store) UpdateNode(localID, state, summary, detail string) {
 	}
 	if state != "" {
 		n.State = state
-		if isTerminal(state) {
+		if state == StateDone || state == StateFailed {
 			now := time.Now()
 			n.CompletedAt = &now
 		}
@@ -99,17 +129,9 @@ func (s *Store) UpdateNode(localID, state, summary, detail string) {
 	s.notify()
 }
 
-// SetState updates only the state of a node.
+// SetState updates only the semantic state of a node.
 func (s *Store) SetState(localID, state string) {
 	s.UpdateNode(localID, state, "", "")
-}
-
-func isTerminal(state string) bool {
-	switch state {
-	case StateDone, StateError, StateBlocked, StateSkipped, StateAbandoned, StateInvalidated:
-		return true
-	}
-	return false
 }
 
 // AddEdge appends a directed edge.
@@ -118,6 +140,10 @@ func (s *Store) AddEdge(src, dst string, rel EdgeRel) {
 	s.edges = append(s.edges, Edge{Src: src, Dst: dst, Rel: rel})
 	s.mu.Unlock()
 	s.notify()
+}
+
+func (s *Store) addEdgeLocked(src, dst string, rel EdgeRel) {
+	s.edges = append(s.edges, Edge{Src: src, Dst: dst, Rel: rel})
 }
 
 // Edges returns a copy of all edges.
@@ -140,16 +166,24 @@ func (s *Store) GetNode(id string) *Node {
 func (s *Store) GetByKind(kind NodeKind) []*Node {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.getByKindLocked(kind)
+}
+
+func (s *Store) getByKindLocked(kind NodeKind) []*Node {
 	var result []*Node
 	for _, n := range s.nodes {
 		if n.Kind == kind {
 			result = append(result, n)
 		}
 	}
+	sort.SliceStable(result, func(i, j int) bool {
+		return result[i].LocalID < result[j].LocalID
+	})
 	return result
 }
 
-// ListOpenIntents returns claimable open nodes ordered by priority then age.
+// ListOpenIntents returns semantically open executable nodes. Paused and
+// running nodes are included; callers that dispatch work use ListReadyIntents.
 func (s *Store) ListOpenIntents() []*Node {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -159,118 +193,155 @@ func (s *Store) ListOpenIntents() []*Node {
 			result = append(result, n)
 		}
 	}
-	sortByPriority(result)
+	sortReady(result)
 	return result
 }
 
-func sortByPriority(nodes []*Node) {
+// ListReadyIntents returns pending intents. Bootstrap is started by the runner,
+// and paused intents stay out until resume_intent.
+func (s *Store) ListReadyIntents() []*Node {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var result []*Node
+	for _, n := range s.nodes {
+		if n.Kind == KindIntent && n.State == StateOpen && n.ExecState == ExecPending {
+			result = append(result, n)
+		}
+	}
+	sortReady(result)
+	return result
+}
+
+func sortReady(nodes []*Node) {
 	sort.SliceStable(nodes, func(i, j int) bool {
 		if nodes[i].Priority != nodes[j].Priority {
 			return nodes[i].Priority > nodes[j].Priority
+		}
+		if nodes[i].Depth != nodes[j].Depth {
+			return nodes[i].Depth < nodes[j].Depth
+		}
+		if nodes[i].CreatedAt.Equal(nodes[j].CreatedAt) {
+			return nodes[i].LocalID < nodes[j].LocalID
 		}
 		return nodes[i].CreatedAt.Before(nodes[j].CreatedAt)
 	})
 }
 
-// MaxParallelIntents is the number of independent intents claimed at once.
-// Execute is serial to avoid writers stepping on each other.
-const MaxParallelIntents = 1
+// MarkRunning moves a pending executable node to exec_state=running.
+func (s *Store) MarkRunning(id string) error {
+	s.mu.Lock()
+	n := s.nodes[id]
+	if n == nil || !IsExecutableKind(n.Kind) {
+		s.mu.Unlock()
+		return fmt.Errorf("node %s is not executable", id)
+	}
+	if n.State != StateOpen || (n.ExecState != ExecPending && n.ExecState != ExecRunning) {
+		s.mu.Unlock()
+		return fmt.Errorf("node %s is %s/%s and cannot be started", id, n.State, n.ExecState)
+	}
+	n.ExecState = ExecRunning
+	s.mu.Unlock()
+	s.notify()
+	return nil
+}
 
-// ClaimIntent claims one executable node.
-func (s *Store) ClaimIntent() *Node {
-	claimed := s.ClaimIndependent(1)
-	if len(claimed) == 0 {
+// ConcludeIntentChecked closes the bound intent. paused keeps state=open.
+// detail is required. Bootstrap is closed by CompleteBootstrap, not this method.
+func (s *Store) ConcludeIntentChecked(id, state, detail string) error {
+	if !IsValidConcludeState(state) {
+		return fmt.Errorf("state must be done, failed, or paused")
+	}
+	detail = strings.TrimSpace(detail)
+	s.mu.Lock()
+	n := s.nodes[id]
+	if n == nil || n.Kind != KindIntent {
+		s.mu.Unlock()
+		return fmt.Errorf("node %s is not an intent", id)
+	}
+	if detail == "" {
+		s.mu.Unlock()
+		return fmt.Errorf("detail is required")
+	}
+	if n.ExecState != ExecRunning {
+		s.mu.Unlock()
+		return fmt.Errorf("intent %s is %s and cannot be concluded", id, n.ExecState)
+	}
+	if state == ExecPaused {
+		n.State = StateOpen
+		n.ExecState = ExecPaused
+		n.Detail = appendLine(n.Detail, "Paused: "+detail)
+	} else {
+		n.State = state
+		n.ExecState = ExecDone
+		now := time.Now()
+		n.CompletedAt = &now
+		n.Detail = appendLine(n.Detail, "Result: "+detail)
+	}
+	s.mu.Unlock()
+	s.notify()
+	return nil
+}
+
+// CompleteBootstrap marks a finished bootstrap node done. The runner calls this
+// after the worker returns. An empty detail is allowed. Repeat calls are a no-op.
+func (s *Store) CompleteBootstrap(id string) error {
+	s.mu.Lock()
+	n := s.nodes[id]
+	if n == nil || n.Kind != KindBootstrap {
+		s.mu.Unlock()
+		return fmt.Errorf("node %s is not bootstrap", id)
+	}
+	if n.State == StateDone && n.ExecState == ExecDone {
+		s.mu.Unlock()
 		return nil
 	}
-	return claimed[0]
+	if n.State != StateOpen || (n.ExecState != ExecRunning && n.ExecState != ExecDone && n.ExecState != ExecPending) {
+		s.mu.Unlock()
+		return fmt.Errorf("bootstrap %s is %s/%s and cannot be completed", id, n.State, n.ExecState)
+	}
+	n.State = StateDone
+	n.ExecState = ExecDone
+	now := time.Now()
+	n.CompletedAt = &now
+	s.mu.Unlock()
+	s.notify()
+	return nil
 }
 
-// ClaimIndependent claims up to maxN executable open nodes with no running
-// ancestor. Bootstrap is exclusive: when one is open it is claimed alone.
-func (s *Store) ClaimIndependent(maxN int) []*Node {
-	if maxN <= 0 {
-		maxN = 1
+// ResumeIntent returns a paused intent to the pending queue. Priority and depth
+// stay as they were.
+func (s *Store) ResumeIntent(id, reason string) error {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return fmt.Errorf("reason is required")
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	var open []*Node
-	for _, n := range s.nodes {
-		if IsExecutableKind(n.Kind) && n.State == StateOpen {
-			open = append(open, n)
-		}
+	n := s.nodes[id]
+	if n == nil || n.Kind != KindIntent || n.State != StateOpen || n.ExecState != ExecPaused {
+		s.mu.Unlock()
+		return fmt.Errorf("intent %s is not a paused intent", id)
 	}
-	sortByPriority(open)
-
-	for _, n := range open {
-		if n.Kind == KindBootstrap && !hasRunningAncestorLocked(s, n.LocalID) {
-			n.State = StateRunning
-			return []*Node{n}
-		}
-	}
-
-	claimedIDs := map[string]bool{}
-	var out []*Node
-	for _, n := range open {
-		if len(out) >= maxN {
-			break
-		}
-		if n.Kind == KindBootstrap {
-			continue
-		}
-		if hasRunningAncestorLocked(s, n.LocalID) {
-			continue
-		}
-		if ancestorInSetLocked(s, n.LocalID, claimedIDs) {
-			continue
-		}
-		n.State = StateRunning
-		claimedIDs[n.LocalID] = true
-		out = append(out, n)
-	}
-	return out
+	n.ExecState = ExecPending
+	n.Detail = appendLine(n.Detail, "Resumed: "+reason)
+	s.mu.Unlock()
+	s.notify()
+	return nil
 }
 
-func hasRunningAncestorLocked(s *Store, id string) bool {
-	seen := map[string]bool{}
-	cur := parentIDLocked(s, id)
-	for cur != "" && !seen[cur] {
-		seen[cur] = true
-		n := s.nodes[cur]
-		if n != nil && IsExecutableKind(n.Kind) && n.State == StateRunning {
-			return true
-		}
-		cur = parentIDLocked(s, cur)
-	}
-	return false
-}
-
-func ancestorInSetLocked(s *Store, id string, set map[string]bool) bool {
-	seen := map[string]bool{}
-	cur := parentIDLocked(s, id)
-	for cur != "" && !seen[cur] {
-		if set[cur] {
-			return true
-		}
-		seen[cur] = true
-		cur = parentIDLocked(s, cur)
-	}
-	return false
-}
-
-// ConcludeIntent ends an executable node with a terminal state and note.
-func (s *Store) ConcludeIntent(localID, state, note string) {
+// FinishExecution records the worker result without changing a semantic
+// conclusion the model already wrote. An error sets exec_state=failed and
+// leaves state=open. A clean exit sets exec_state=done.
+func (s *Store) FinishExecution(id string, err error) {
 	s.mu.Lock()
-	n, ok := s.nodes[localID]
-	if !ok {
+	n := s.nodes[id]
+	if n == nil || !IsExecutableKind(n.Kind) || n.ExecState != ExecRunning {
 		s.mu.Unlock()
 		return
 	}
-	n.State = state
-	now := time.Now()
-	n.CompletedAt = &now
-	if note != "" {
-		n.Detail = note
+	if err != nil {
+		n.ExecState = ExecFailed
+	} else {
+		n.ExecState = ExecDone
 	}
 	s.mu.Unlock()
 	s.notify()
@@ -292,8 +363,8 @@ func (s *Store) SetNodeExtra(localID, key string, value any) {
 	s.notify()
 }
 
-// SkipOpenIntents marks every open executable node skipped and returns the
-// count. It is used when the goal is proved to prune remaining work.
+// SkipOpenIntents marks every semantically open executable node failed so a
+// proved goal does not keep scheduling them.
 func (s *Store) SkipOpenIntents(reason string) int {
 	s.mu.Lock()
 	n := 0
@@ -302,10 +373,11 @@ func (s *Store) SkipOpenIntents(reason string) int {
 		if !IsExecutableKind(node.Kind) || node.State != StateOpen {
 			continue
 		}
-		node.State = StateSkipped
+		node.State = StateFailed
+		node.ExecState = ExecDone
 		node.CompletedAt = &now
 		if reason != "" {
-			node.Detail = reason
+			node.Detail = appendLine(node.Detail, reason)
 		}
 		n++
 	}
@@ -316,8 +388,8 @@ func (s *Store) SkipOpenIntents(reason string) int {
 	return n
 }
 
-// HasSimilarIntent reports whether a subgoal/intent with a similar summary
-// already exists in an open, running, or done state.
+// HasSimilarIntent reports whether an intent with a similar summary is already
+// open or done.
 func (s *Store) HasSimilarIntent(summary string) bool {
 	summary = strings.TrimSpace(strings.ToLower(summary))
 	if summary == "" {
@@ -326,12 +398,10 @@ func (s *Store) HasSimilarIntent(summary string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, node := range s.nodes {
-		if node.Kind != KindSubGoal && node.Kind != KindIntent {
+		if node.Kind != KindIntent && node.Kind != KindSubGoal {
 			continue
 		}
-		switch node.State {
-		case StateOpen, StateRunning, StateDone:
-		default:
+		if node.State != StateOpen && node.State != StateDone {
 			continue
 		}
 		if similarText(strings.TrimSpace(strings.ToLower(node.Summary)), summary) {
@@ -342,7 +412,7 @@ func (s *Store) HasSimilarIntent(summary string) bool {
 }
 
 // HasDuplicateFact reports whether a fact with the same key or similar summary
-// already exists and is not invalidated.
+// already exists and is still valid.
 func (s *Store) HasDuplicateFact(data FactData) bool {
 	key := FactKey(data)
 	summary := strings.TrimSpace(strings.ToLower(data.Summary))
@@ -352,7 +422,7 @@ func (s *Store) HasDuplicateFact(data FactData) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, node := range s.nodes {
-		if node.Kind != KindFact || node.State == StateInvalidated {
+		if node.Kind != KindFact || node.State == StateFailed {
 			continue
 		}
 		if key != "" {
@@ -390,17 +460,25 @@ func (s *Store) AddFact(summary, detail, sourceIntentID string) *Node {
 	return s.AddFactData(FactData{Summary: summary, Detail: detail}, sourceIntentID)
 }
 
-// AddFactData writes a structured fact sourced from an intent.
+// AddFactData writes a structured fact sourced from a worker node.
 func (s *Store) AddFactData(data FactData, sourceIntentID string) *Node {
 	node := s.AddNodeExtra(KindFact, StateDone, writeOriginFrom(s, sourceIntentID),
-		data.Summary, data.Detail, 5, factExtra(data))
+		data.Summary, data.Detail, 0, factExtra(data))
+	if src := s.GetNode(sourceIntentID); src != nil {
+		s.mu.Lock()
+		if n := s.nodes[node.LocalID]; n != nil {
+			n.Depth = src.Depth
+		}
+		s.mu.Unlock()
+	}
 	if sourceIntentID != "" {
 		s.AddEdge(sourceIntentID, node.LocalID, RelYields)
 	}
 	return node
 }
 
-// UpdateFact corrects or invalidates an existing fact.
+// UpdateFact corrects or invalidates an existing fact. Invalidated facts use
+// state=failed and stay in the graph for review.
 func (s *Store) UpdateFact(localID, summary, detail, reason, byIntentID string, invalidate bool) (*Node, error) {
 	s.mu.Lock()
 	n, ok := s.nodes[localID]
@@ -420,7 +498,7 @@ func (s *Store) UpdateFact(localID, summary, detail, reason, byIntentID string, 
 		n.Extra = map[string]interface{}{}
 	}
 	if invalidate {
-		n.State = StateInvalidated
+		n.State = StateFailed
 		n.Extra["invalidated_reason"] = reason
 		n.Extra["invalidated_by"] = byIntentID
 		n.Detail = "[invalidated] " + reason + "\n" + n.Detail
@@ -441,7 +519,7 @@ func (s *Store) UpdateFact(localID, summary, detail, reason, byIntentID string, 
 	return n, nil
 }
 
-// AddFinding writes a reproducible finding sourced from an intent.
+// AddFinding writes a reproducible finding sourced from a worker node.
 func (s *Store) AddFinding(data FindingData, sourceIntentID string) *Node {
 	extra := map[string]interface{}{}
 	if data.Category != "" {
@@ -451,42 +529,62 @@ func (s *Store) AddFinding(data FindingData, sourceIntentID string) *Node {
 		extra["kind"] = data.Kind
 	}
 	node := s.AddNodeExtra(KindFinding, StateDone, writeOriginFrom(s, sourceIntentID),
-		data.Summary, data.Evidence, 5, extra)
+		data.Summary, data.Evidence, 0, extra)
+	if src := s.GetNode(sourceIntentID); src != nil {
+		s.mu.Lock()
+		if n := s.nodes[node.LocalID]; n != nil {
+			n.Depth = src.Depth
+		}
+		s.mu.Unlock()
+	}
 	if sourceIntentID != "" {
 		s.AddEdge(sourceIntentID, node.LocalID, RelYields)
 	}
 	return node
 }
 
-// AddIntent adds a non-claimable means record under a source node.
-func (s *Store) AddIntent(summary, rationale, sourceID, origin string, priority int) *Node {
-	node := s.AddNode(KindIntent, StateOpen, origin, summary, rationale, priority)
-	if sourceID != "" {
-		s.AddEdge(sourceID, node.LocalID, RelSpawns)
+// AddIntentWithOpts adds a claimable intent. depth is parent depth + 1.
+// based_on entries must be facts in state=done.
+func (s *Store) AddIntentWithOpts(detail, parentID, origin string, opts IntentOpts) (*Node, error) {
+	detail = strings.TrimSpace(detail)
+	opts.Acceptance = strings.TrimSpace(opts.Acceptance)
+	opts.Falsifier = strings.TrimSpace(opts.Falsifier)
+	if detail == "" || opts.Acceptance == "" || opts.Falsifier == "" {
+		return nil, fmt.Errorf("detail, acceptance, and falsifier are required")
 	}
-	return node
+	if opts.Priority < 0 || opts.Priority > 10 {
+		return nil, fmt.Errorf("priority must be an integer from 0 to 10")
+	}
+	s.mu.Lock()
+	parent := s.nodes[parentID]
+	if parent == nil || (parent.Kind != KindBegin && parent.Kind != KindBootstrap && parent.Kind != KindIntent) {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("parent_id must be begin, bootstrap, or intent")
+	}
+	for _, id := range opts.BasedOn {
+		n := s.nodes[id]
+		if n == nil || n.Kind != KindFact || n.State != StateDone {
+			s.mu.Unlock()
+			return nil, fmt.Errorf("based_on %s must be a valid fact", id)
+		}
+	}
+	full := detail + "\nAcceptance: " + opts.Acceptance + "\nFalsifier: " + opts.Falsifier
+	n := s.addNodeLocked(KindIntent, StateOpen, origin, firstLine(detail), full, opts.Priority, nil)
+	n.ExecState = ExecPending
+	n.Depth = parent.Depth + 1
+	if note := strings.TrimSpace(opts.Note); note != "" {
+		n.Note = note
+	}
+	s.addEdgeLocked(parentID, n.LocalID, RelSpawns)
+	for _, id := range opts.BasedOn {
+		s.addEdgeLocked(id, n.LocalID, RelDerivedFrom)
+	}
+	s.mu.Unlock()
+	s.notify()
+	return n, nil
 }
 
-// AddSubGoal adds a claimable subgoal under a parent node.
-func (s *Store) AddSubGoal(summary, detail, parentID, origin string, priority int) (*Node, error) {
-	summary = strings.TrimSpace(summary)
-	if summary == "" {
-		return nil, fmt.Errorf("subgoal summary is required")
-	}
-	if origin == "" {
-		origin = "decide"
-	}
-	if priority <= 0 {
-		priority = 10
-	}
-	node := s.AddNode(KindSubGoal, StateOpen, origin, summary, detail, priority)
-	if parentID != "" {
-		s.AddEdge(parentID, node.LocalID, RelSpawns)
-	}
-	return node, nil
-}
-
-// AddBootstrap adds the first claimable node.
+// AddBootstrap adds the first worker node under begin.
 func (s *Store) AddBootstrap(summary, rationale, sourceID string, priority int) *Node {
 	node := s.AddNode(KindBootstrap, StateOpen, "system", summary, rationale, priority)
 	if sourceID != "" {
@@ -495,27 +593,56 @@ func (s *Store) AddBootstrap(summary, rationale, sourceID string, priority int) 
 	return node
 }
 
-// SetPriority adjusts the priority of an open or running intent/subgoal.
+// MergeFacts collapses two or more valid facts into one and marks the sources failed.
+func (s *Store) MergeFacts(ids []string, detail, origin, parentID string) (*Node, error) {
+	detail = strings.TrimSpace(detail)
+	if len(ids) < 2 || detail == "" {
+		return nil, fmt.Errorf("merge_facts requires at least two facts and detail")
+	}
+	s.mu.Lock()
+	for _, id := range ids {
+		old := s.nodes[id]
+		if old == nil || old.Kind != KindFact || old.State != StateDone {
+			s.mu.Unlock()
+			return nil, fmt.Errorf("%s is not a valid fact", id)
+		}
+	}
+	n := s.addNodeLocked(KindFact, StateDone, origin, firstLine(detail), detail, 0, nil)
+	if parent := s.nodes[strings.TrimSpace(parentID)]; parent != nil && IsExecutableKind(parent.Kind) {
+		n.Depth = parent.Depth
+		s.addEdgeLocked(parent.LocalID, n.LocalID, RelYields)
+	}
+	for _, id := range ids {
+		old := s.nodes[id]
+		if n.Depth < old.Depth {
+			n.Depth = old.Depth
+		}
+		old.State = StateFailed
+		s.addEdgeLocked(id, n.LocalID, RelDerivedFrom)
+	}
+	s.mu.Unlock()
+	s.notify()
+	return n, nil
+}
+
+// SetPriority adjusts the priority of an open intent. The value must be 0–10.
 func (s *Store) SetPriority(localID string, priority int) error {
+	if priority < 0 || priority > 10 {
+		return fmt.Errorf("priority must be an integer from 0 to 10")
+	}
 	s.mu.Lock()
 	n, ok := s.nodes[localID]
 	if !ok {
 		s.mu.Unlock()
 		return fmt.Errorf("node %s does not exist", localID)
 	}
-	if n.Kind != KindSubGoal && n.Kind != KindIntent {
+	if n.Kind != KindIntent {
 		s.mu.Unlock()
-		return fmt.Errorf("node %s is not a subgoal or intent", localID)
+		return fmt.Errorf("node %s is not an intent", localID)
 	}
-	if n.State != StateOpen && n.State != StateRunning {
+	if n.State != StateOpen {
 		s.mu.Unlock()
 		return fmt.Errorf("node %s has state=%s; cannot change priority", localID, n.State)
-	}
-	if priority < 1 {
-		priority = 1
-	}
-	if priority > 10 {
-		priority = 10
 	}
 	n.Priority = priority
 	s.mu.Unlock()
@@ -523,40 +650,37 @@ func (s *Store) SetPriority(localID string, priority int) error {
 	return nil
 }
 
-// AbandonIntent abandons an open or running intent/subgoal with a reason.
+// AbandonIntent marks an open intent failed.
 func (s *Store) AbandonIntent(localID, reason string) error {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return fmt.Errorf("reason is required")
+	}
 	s.mu.Lock()
 	n, ok := s.nodes[localID]
 	if !ok {
 		s.mu.Unlock()
 		return fmt.Errorf("node %s does not exist", localID)
 	}
-	if n.Kind != KindSubGoal && n.Kind != KindIntent {
+	if n.Kind != KindIntent || n.State != StateOpen {
 		s.mu.Unlock()
-		return fmt.Errorf("node %s is not a subgoal or intent", localID)
+		return fmt.Errorf("intent %s cannot be abandoned", localID)
 	}
-	if n.State != StateOpen && n.State != StateRunning {
-		s.mu.Unlock()
-		return fmt.Errorf("node %s has state=%s; cannot abandon", localID, n.State)
-	}
-	n.State = StateAbandoned
+	n.State = StateFailed
+	n.ExecState = ExecDone
 	now := time.Now()
 	n.CompletedAt = &now
-	if strings.TrimSpace(reason) != "" {
-		n.Detail = strings.TrimSpace(reason)
-	} else if n.Detail == "" {
-		n.Detail = "abandoned during planning (no reason provided)"
-	}
+	n.Detail = appendLine(n.Detail, "Abandoned: "+reason)
 	if n.Extra == nil {
 		n.Extra = map[string]interface{}{}
 	}
-	n.Extra["abandon_reason"] = n.Detail
+	n.Extra["abandon_reason"] = reason
 	s.mu.Unlock()
 	s.notify()
 	return nil
 }
 
-// MarkGoalDone marks a goal or begin node done.
+// MarkGoalDone marks a legacy goal or begin node done.
 func (s *Store) MarkGoalDone(goalLocalID string) {
 	s.mu.Lock()
 	if n, ok := s.nodes[goalLocalID]; ok && (n.Kind == KindGoal || n.Kind == KindBegin) {
@@ -568,8 +692,7 @@ func (s *Store) MarkGoalDone(goalLocalID string) {
 	s.notify()
 }
 
-// CheckAllGoalsDone reports whether legacy kind=goal nodes all exist and are
-// done. New graphs complete via the end node instead.
+// CheckAllGoalsDone reports whether legacy kind=goal nodes all exist and are done.
 func (s *Store) CheckAllGoalsDone() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -592,6 +715,7 @@ func (s *Store) MarkEndDone() {
 	for _, n := range s.nodes {
 		if n.Kind == KindEnd {
 			n.State = StateDone
+			n.ExecState = ExecDone
 			now := time.Now()
 			n.CompletedAt = &now
 		}
@@ -624,8 +748,7 @@ func (s *Store) GetBeginNode() *Node {
 	return nil
 }
 
-// GetGoalNodes returns legacy goal nodes, or the begin node as the single goal
-// in the new "begin is the goal" layout.
+// GetGoalNodes returns legacy goal nodes, or the begin node when there are none.
 func (s *Store) GetGoalNodes() []*Node {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -649,6 +772,26 @@ func (s *Store) GetGoalNodes() []*Node {
 	return nil
 }
 
+// LatestFinding returns the newest finding yielded by parentID.
+func (s *Store) LatestFinding(parentID string) *Node {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var found *Node
+	for _, e := range s.edges {
+		if e.Src != parentID || e.Rel != RelYields {
+			continue
+		}
+		n := s.nodes[e.Dst]
+		if n == nil || n.Kind != KindFinding || n.State == StateFailed {
+			continue
+		}
+		if found == nil || n.CreatedAt.After(found.CreatedAt) {
+			found = n
+		}
+	}
+	return found
+}
+
 // FactsRelatedToIntent returns facts yielded by an intent and its parent.
 func (s *Store) FactsRelatedToIntent(intentID string, limit int) []*Node {
 	s.mu.RLock()
@@ -663,7 +806,7 @@ func (s *Store) FactsRelatedToIntent(intentID string, limit int) []*Node {
 			return
 		}
 		n, ok := s.nodes[id]
-		if !ok || n.Kind != KindFact || n.State == StateInvalidated {
+		if !ok || n.Kind != KindFact || n.State == StateFailed {
 			return
 		}
 		seen[id] = true
@@ -685,13 +828,13 @@ func (s *Store) FactsRelatedToIntent(intentID string, limit int) []*Node {
 	return out
 }
 
-// GetRecentFacts returns the most recent non-invalidated facts.
+// GetRecentFacts returns the most recent valid facts.
 func (s *Store) GetRecentFacts(limit int) []*Node {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var result []*Node
 	for _, n := range s.nodes {
-		if n.Kind == KindFact && n.State != StateInvalidated {
+		if n.Kind == KindFact && n.State != StateFailed {
 			result = append(result, n)
 		}
 	}
@@ -704,61 +847,25 @@ func (s *Store) GetRecentFacts(limit int) []*Node {
 	return result
 }
 
-// GetFindings returns all findings.
+// GetFindings returns all finding nodes.
 func (s *Store) GetFindings() []*Node {
 	return s.GetByKind(KindFinding)
 }
 
-// GetOpenIntentsForPlanner returns open/running executable nodes, newest first.
-func (s *Store) GetOpenIntentsForPlanner(limit int) []*Node {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	var result []*Node
-	for _, n := range s.nodes {
-		if IsExecutableKind(n.Kind) && (n.State == StateOpen || n.State == StateRunning) {
-			result = append(result, n)
-		}
-	}
-	sort.SliceStable(result, func(i, j int) bool {
-		return result[j].CreatedAt.Before(result[i].CreatedAt)
-	})
-	if limit > 0 && len(result) > limit {
-		result = result[:limit]
-	}
-	return result
-}
-
-// HasLiveSubGoals reports whether any claimable node is open or running with no
-// running ancestor (that is, whether the engine can still make progress).
-func (s *Store) HasLiveSubGoals() bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for _, n := range s.nodes {
-		if !IsExecutableKind(n.Kind) || (n.State != StateOpen && n.State != StateRunning) {
-			continue
-		}
-		if n.State == StateOpen && hasRunningAncestorLocked(s, n.LocalID) {
-			continue
-		}
-		return true
-	}
-	return false
-}
-
-// CountIntents returns the number of executable nodes.
+// CountIntents returns the number of intent nodes.
 func (s *Store) CountIntents() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	n := 0
 	for _, node := range s.nodes {
-		if IsExecutableKind(node.Kind) {
+		if node.Kind == KindIntent {
 			n++
 		}
 	}
 	return n
 }
 
-// CountOpenChildren returns open/running children spawned by a parent.
+// CountOpenChildren returns semantically open intents spawned by a parent.
 func (s *Store) CountOpenChildren(parentID string) int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -767,13 +874,9 @@ func (s *Store) CountOpenChildren(parentID string) int {
 		if e.Src != parentID || e.Rel != RelSpawns {
 			continue
 		}
-		if child, ok := s.nodes[e.Dst]; ok {
-			switch child.Kind {
-			case KindIntent, KindBootstrap, KindSubGoal:
-				if child.State == StateOpen || child.State == StateRunning {
-					n++
-				}
-			}
+		child := s.nodes[e.Dst]
+		if child != nil && child.Kind == KindIntent && child.State == StateOpen {
+			n++
 		}
 	}
 	return n
@@ -808,17 +911,16 @@ func (s *Store) Snapshot() ([]Node, []Edge) {
 	return nodes, edges
 }
 
-// DumpSummary returns a compact single-line human-readable summary.
+// DumpSummary returns a compact single-line summary.
 func (s *Store) DumpSummary() string {
 	nodes, edges := s.Snapshot()
 	counts := map[NodeKind]int{}
 	for _, n := range nodes {
 		counts[n.Kind]++
 	}
-	return fmt.Sprintf("counts{begin=%d goal=%d intent=%d bootstrap=%d subgoal=%d fact=%d finding=%d end=%d hint=%d} edges=%d",
-		counts[KindBegin], counts[KindGoal], counts[KindIntent], counts[KindBootstrap],
-		counts[KindSubGoal], counts[KindFact], counts[KindFinding], counts[KindEnd],
-		counts[KindHint], len(edges))
+	return fmt.Sprintf("counts{begin=%d bootstrap=%d intent=%d fact=%d finding=%d end=%d} edges=%d",
+		counts[KindBegin], counts[KindBootstrap], counts[KindIntent],
+		counts[KindFact], counts[KindFinding], counts[KindEnd], len(edges))
 }
 
 func parentIDLocked(s *Store, id string) string {
@@ -838,7 +940,7 @@ func writeOriginFrom(s *Store, sourceIntentID string) string {
 	if n.Kind == KindBootstrap {
 		return "bootstrap"
 	}
-	if n.Origin == "reviewer" || n.Origin == "decide" {
+	if n.Origin == "decide" {
 		return "decide"
 	}
 	return "executor"
@@ -874,4 +976,25 @@ func extraStr(extra map[string]interface{}, key string) string {
 	}
 	v, _ := extra[key].(string)
 	return v
+}
+
+func appendLine(base, line string) string {
+	base = strings.TrimRight(base, "\n")
+	if base == "" {
+		return line
+	}
+	return base + "\n" + line
+}
+
+func firstLine(text string) string {
+	text = strings.TrimSpace(text)
+	if i := strings.IndexByte(text, '\n'); i >= 0 {
+		text = text[:i]
+	}
+	const limit = 160
+	if utf8.RuneCountInString(text) <= limit {
+		return text
+	}
+	runes := []rune(text)
+	return string(runes[:limit]) + "…"
 }
