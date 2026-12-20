@@ -4,9 +4,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/boy-hack/tiny-go-harness/harness"
 	"github.com/boy-hack/tiny-go-harness/harness/dag"
 	"github.com/boy-hack/tiny-go-harness/llm"
 	"github.com/boy-hack/tiny-go-harness/tools"
@@ -217,18 +219,30 @@ func (r Runner) RunDAGSuite(ctx context.Context, cases []TestCase) SuiteReport {
 	return report
 }
 
-func (r Runner) runDAGTest(parent context.Context, testCase TestCase) (result TestResult) {
+// DAGExecution is one DAG benchmark attempt, including the graph the runner left behind.
+type DAGExecution struct {
+	Result  TestResult
+	End     dag.RunEnd
+	Nodes   []dag.Node
+	Edges   []dag.Edge
+	Judge   string
+	Outside bool
+}
+
+// ExecuteDAG runs one case. texts replaces role prompts when a field is set.
+func (r Runner) ExecuteDAG(parent context.Context, testCase TestCase, texts dag.RoleTexts) (out DAGExecution) {
 	started := time.Now()
-	result = TestResult{TestCaseID: testCase.ID, Name: testCase.Name, Stage: "setup"}
-	defer func() { result.DurationMs = time.Since(started).Milliseconds() }()
+	out.Result = TestResult{TestCaseID: testCase.ID, Name: testCase.Name, Stage: "setup"}
+	defer func() { out.Result.DurationMs = time.Since(started).Milliseconds() }()
+	result := &out.Result
 	if err := validateCase(testCase); err != nil {
 		result.Error = err.Error()
-		return result
+		return out
 	}
 	workDir, err := r.createWorkDir(testCase.ID)
 	if err != nil {
 		result.Error = err.Error()
-		return result
+		return out
 	}
 	result.WorkDir = workDir
 	if !r.KeepWorkDir {
@@ -241,16 +255,16 @@ func (r Runner) runDAGTest(parent context.Context, testCase TestCase) (result Te
 	}
 	if err := writeFixtures(workDir, testCase.Files); err != nil {
 		result.Error = err.Error()
-		return result
+		return out
 	}
 	if r.NewProvider == nil {
 		result.Error = "benchmark provider factory is required"
-		return result
+		return out
 	}
 	model := r.NewProvider()
 	if model == nil {
 		result.Error = "benchmark provider factory returned nil"
-		return result
+		return out
 	}
 
 	judge := newCommandJudge(testCase)
@@ -262,10 +276,11 @@ func (r Runner) runDAGTest(parent context.Context, testCase TestCase) (result Te
 		ExpectedResult: "验收命令通过",
 		Judge:          judge,
 		GenerateHTML:   true,
+		RoleTexts:      texts,
 	})
 	if err != nil {
 		result.Error = err.Error()
-		return result
+		return out
 	}
 
 	timeout := testCase.Timeout
@@ -283,6 +298,9 @@ func (r Runner) runDAGTest(parent context.Context, testCase TestCase) (result Te
 		switch event := event.(type) {
 		case dag.AgentEvent:
 			observer.observe(event.Event)
+			if start, ok := event.Event.(harness.ToolStart); ok && toolOutside(workDir, start.Args) {
+				out.Outside = true
+			}
 		case dag.PhaseEnded:
 			if event.Final != "" {
 				final = event.Final
@@ -291,8 +309,11 @@ func (r Runner) runDAGTest(parent context.Context, testCase TestCase) (result Te
 			runEnd = event
 		}
 	}
+	out.End = runEnd
+	out.Nodes, out.Edges = runner.Store().Snapshot()
+	out.Judge = judge.output()
 	result.AgentDurationMs = time.Since(agentStarted).Milliseconds()
-	observer.apply(&result)
+	observer.apply(result)
 	result.Usage = newUsage(runner.Stats())
 	result.FinalResponse = final
 	result.ValidationOutput = judge.output()
@@ -300,7 +321,7 @@ func (r Runner) runDAGTest(parent context.Context, testCase TestCase) (result Te
 	if runEnd.Success {
 		result.Passed = true
 		result.Stage = "passed"
-		return result
+		return out
 	}
 	result.Stage = "agent"
 	if runEnd.Error != nil {
@@ -310,7 +331,30 @@ func (r Runner) runDAGTest(parent context.Context, testCase TestCase) (result Te
 	} else {
 		result.Error = "DAG 未证明目标（prove_end 未被验收通过）"
 	}
-	return result
+	return out
+}
+
+func (r Runner) runDAGTest(parent context.Context, testCase TestCase) TestResult {
+	return r.ExecuteDAG(parent, testCase, dag.RoleTexts{}).Result
+}
+
+func toolOutside(workDir, args string) bool {
+	root := strings.ToLower(filepath.Clean(workDir))
+	for _, field := range strings.Fields(args) {
+		field = strings.Trim(field, `"'`)
+		if field == "" {
+			continue
+		}
+		slash := strings.HasPrefix(field, "/") || strings.HasPrefix(field, `\`)
+		if !slash && !filepath.IsAbs(field) {
+			continue
+		}
+		clean := strings.ToLower(filepath.Clean(field))
+		if !strings.HasPrefix(clean, root) {
+			return true
+		}
+	}
+	return false
 }
 
 // commandJudge adapts a TestCase's validation command into a dag.Judge. It

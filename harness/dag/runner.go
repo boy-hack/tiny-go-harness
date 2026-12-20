@@ -74,6 +74,8 @@ type Config struct {
 	MaxConcurrentTools int
 	// ExtraInstructions appends application-specific rules to every role.
 	ExtraInstructions string
+	// RoleTexts replaces individual role prompts. Empty fields keep the built-in text.
+	RoleTexts RoleTexts
 	// Judge deterministically verifies a prove_end claim before the end node is
 	// accepted. A nil judge trusts the model.
 	Judge Judge
@@ -334,11 +336,12 @@ func (r *Runner) runDecide(ctx context.Context) error {
 	r.current = nil
 	r.toolCtx.setSession(RoleDecide, SessionDecide, "")
 	r.emit(PhaseStarted{Phase: r.phase, Run: r.state()})
+	texts := r.roleTexts()
 	question := "No intent is pending. Paused intents are not retried on their own. Resume one only when new evidence exists, or add 1 to 3 intents that differ in mechanism."
-	_, _, err := r.runBeat(ctx, r.systemPrompt(decideRolePrompt), r.decideUser(question), r.cfg.RoleTurns.Decide, false, false)
+	_, _, err := r.runBeat(ctx, r.systemPrompt(texts.Decide), r.decideUser(question), r.cfg.RoleTurns.Decide, false, false)
 	if err != nil && ctx.Err() == nil {
 		r.toolCtx.setSession(RoleDecide, SessionDecide, "")
-		_, _, err = r.runBeat(ctx, r.systemPrompt(decideRolePrompt), decideConvergePrompt, r.cfg.RoleTurns.Decide, false, true)
+		_, _, err = r.runBeat(ctx, r.systemPrompt(texts.Decide), texts.DecideConverge, r.cfg.RoleTurns.Decide, false, true)
 	}
 	r.final = ""
 	r.emit(PhaseEnded{Phase: r.phase, Final: "", Run: r.state()})
@@ -357,12 +360,13 @@ func (r *Runner) runWorker(ctx context.Context, phase Phase, role string, node *
 	r.current = node
 	r.emit(PhaseStarted{Phase: r.phase, Node: node, Run: r.state()})
 
-	system := bootstrapRolePrompt
-	conclude := bootstrapConcludePrompt
+	texts := r.roleTexts()
+	system := texts.Bootstrap
+	conclude := texts.BootstrapConclude
 	turns := r.cfg.RoleTurns.Bootstrap
 	if role == RoleExecute {
-		system = executeRolePrompt
-		conclude = executeConcludePrompt
+		system = texts.Execute
+		conclude = texts.ExecuteConclude
 		turns = r.cfg.RoleTurns.Execute
 	}
 	system = r.systemPrompt(system)
@@ -411,7 +415,7 @@ func (r *Runner) runWorker(ctx context.Context, phase Phase, role string, node *
 		case SessionConcluding:
 			if reason, ok := r.toolCtx.peekReview(); ok && !r.store.EndDone() {
 				beat = SessionReviewing
-				user = reviewPrompt + "\n\n" + r.store.RenderReviewMarkdown(node.LocalID, reason)
+				user = texts.Review + "\n\n" + r.store.RenderReviewMarkdown(node.LocalID, reason)
 				continue
 			}
 			fresh := r.store.GetNode(node.LocalID)
@@ -419,7 +423,7 @@ func (r *Runner) runWorker(ctx context.Context, phase Phase, role string, node *
 				resumes++
 				cutoff = false
 				beat = SessionExploring
-				user = continueExplorePrompt + r.store.RenderFocusMarkdown(node.LocalID)
+				user = texts.ContinueExplore + r.store.RenderFocusMarkdown(node.LocalID)
 				continue
 			}
 			if !forced && role == RoleExecute && fresh != nil && fresh.State == StateOpen && fresh.ExecState == ExecRunning {
@@ -549,6 +553,27 @@ func (r *Runner) systemPrompt(role string) string {
 		role += "\n\n" + extra
 	}
 	return role
+}
+
+func (r *Runner) roleTexts() RoleTexts {
+	texts := DefaultRoleTexts()
+	over := r.cfg.RoleTexts
+	texts.Bootstrap = pickText(over.Bootstrap, texts.Bootstrap)
+	texts.BootstrapConclude = pickText(over.BootstrapConclude, texts.BootstrapConclude)
+	texts.Execute = pickText(over.Execute, texts.Execute)
+	texts.ExecuteConclude = pickText(over.ExecuteConclude, texts.ExecuteConclude)
+	texts.Decide = pickText(over.Decide, texts.Decide)
+	texts.Review = pickText(over.Review, texts.Review)
+	texts.DecideConverge = pickText(over.DecideConverge, texts.DecideConverge)
+	texts.ContinueExplore = pickText(over.ContinueExplore, texts.ContinueExplore)
+	return texts
+}
+
+func pickText(override, fallback string) string {
+	if strings.TrimSpace(override) != "" {
+		return override
+	}
+	return fallback
 }
 
 func (r *Runner) exploreUser(node *Node) string {

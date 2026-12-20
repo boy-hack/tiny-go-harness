@@ -79,3 +79,29 @@ const continueExplorePrompt = `The previous context was closed out and compacted
 Record each newly confirmed observation with record_fact. Do not create a new intent. The working set follows.
 
 `
+
+// RoleTexts holds the prompts for each DAG role. Empty fields keep the built-in text.
+type RoleTexts struct {
+	Bootstrap         string
+	BootstrapConclude string
+	Execute           string
+	ExecuteConclude   string
+	Decide            string
+	Review            string
+	DecideConverge    string
+	ContinueExplore   string
+}
+
+// DefaultRoleTexts returns the built-in role prompts.
+func DefaultRoleTexts() RoleTexts {
+	return RoleTexts{
+		Bootstrap:         bootstrapRolePrompt,
+		BootstrapConclude: bootstrapConcludePrompt,
+		Execute:           executeRolePrompt,
+		ExecuteConclude:   executeConcludePrompt,
+		Decide:            decideRolePrompt,
+		Review:            reviewPrompt,
+		DecideConverge:    decideConvergePrompt,
+		ContinueExplore:   continueExplorePrompt,
+	}
+}

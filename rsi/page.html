@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RSI training</title>
+__REFRESH__
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #f4f5f7;
+    --card: #ffffff;
+    --ink: #1c1917;
+    --muted: #57534e;
+    --line: #e7e5e4;
+    --dev: #1d4ed8;
+    --elite: #15803d;
+    --protected: #b45309;
+    --accept: #15803d;
+    --reject: #b91c1c;
+    --frozen: #57534e;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 15px/1.45 "Segoe UI", sans-serif;
+  }
+  main { max-width: 960px; margin: 0 auto; padding: 28px 20px 48px; }
+  h1 { font-size: 22px; font-weight: 650; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 18px; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }
+  .stat, .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+  .stat { padding: 12px 14px; }
+  .stat span { display: block; color: var(--muted); font-size: 12px; }
+  .stat strong { font-size: 20px; font-variant-numeric: tabular-nums; }
+  .card { padding: 14px 14px 8px; margin-bottom: 14px; }
+  .card h2 { margin: 0 0 8px; font-size: 14px; font-weight: 650; }
+  svg { width: 100%; height: auto; display: block; }
+  .legend { display: flex; gap: 16px; color: var(--muted); font-size: 12px; margin: 8px 0 4px; }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
+  .bars { display: flex; align-items: end; gap: 4px; height: 72px; }
+  .bars button {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    padding: 0;
+    background: #d6d3d1;
+    border-radius: 3px 3px 0 0;
+    cursor: pointer;
+  }
+  .bars button.accept { background: var(--accept); }
+  .bars button.reject { background: var(--reject); }
+  .bars button.frozen, .bars button.none, .bars button.stop { background: var(--frozen); }
+  dl { display: grid; grid-template-columns: 120px 1fr; gap: 4px 12px; margin: 0; }
+  dt { color: var(--muted); }
+  dd { margin: 0; }
+  @media (max-width: 720px) {
+    .stats { grid-template-columns: 1fr 1fr; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>RSI training</h1>
+  <p class="sub" id="subtitle">Waiting for the first sample.</p>
+  <section class="stats">
+    <div class="stat"><span>Dev loss</span><strong id="dev">—</strong></div>
+    <div class="stat"><span>Elite loss</span><strong id="elite">—</strong></div>
+    <div class="stat"><span>Protected loss</span><strong id="protected">—</strong></div>
+    <div class="stat"><span>Last action</span><strong id="action">—</strong></div>
+  </section>
+  <section class="card">
+    <h2>Loss</h2>
+    <div class="legend">
+      <span><i class="swatch" style="background:var(--dev)"></i>Dev</span>
+      <span><i class="swatch" style="background:var(--elite)"></i>Elite</span>
+      <span><i class="swatch" style="background:var(--protected)"></i>Protected</span>
+    </div>
+    <svg id="chart" viewBox="0 0 800 280" role="img" aria-label="Training loss"></svg>
+  </section>
+  <section class="card">
+    <h2>Gradient magnitude</h2>
+    <div class="bars" id="bars"></div>
+  </section>
+  <section class="card">
+    <h2>Selected step</h2>
+    <dl>
+      <dt>Step</dt><dd id="d-step">—</dd>
+      <dt>Span</dt><dd id="d-span">—</dd>
+      <dt>Class</dt><dd id="d-class">—</dd>
+      <dt>Branch</dt><dd id="d-branch">—</dd>
+      <dt>Residual</dt><dd id="d-residual">—</dd>
+    </dl>
+  </section>
+</main>
+<script type="application/json" id="series-data">__SERIES_JSON__</script>
+<script>
+const points = JSON.parse(document.getElementById("series-data").textContent || "[]");
+const fmt = (n) => Number.isFinite(n) ? n.toFixed(3) : "—";
+
+function lastOf(kind) {
+  for (let i = points.length - 1; i >= 0; i--) {
+    if (!kind || points[i].kind === kind) return points[i];
+  }
+  return null;
+}
+
+function drawChart() {
+  const svg = document.getElementById("chart");
+  svg.replaceChildren();
+  if (points.length === 0) return;
+  const pad = {l: 36, r: 12, t: 12, b: 24};
+  const w = 800 - pad.l - pad.r;
+  const h = 280 - pad.t - pad.b;
+  let max = 1;
+  points.forEach((p) => {
+    max = Math.max(max, p.dev || 0, p.hasElite ? p.elite : 0, p.kind === "decision" ? p.protected : 0);
+  });
+  const x = (i) => pad.l + (points.length === 1 ? w / 2 : (i / (points.length - 1)) * w);
+  const y = (v) => pad.t + h - (v / max) * h;
+  const axis = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  axis.setAttribute("d", `M ${pad.l} ${pad.t} V ${pad.t + h} H ${pad.l + w}`);
+  axis.setAttribute("fill", "none");
+  axis.setAttribute("stroke", "#e7e5e4");
+  svg.appendChild(axis);
+  const series = [
+    {name: "dev", color: "#1d4ed8", value: (p) => p.dev},
+    {name: "elite", color: "#15803d", value: (p) => p.hasElite ? p.elite : null},
+    {name: "protected", color: "#b45309", value: (p, i, last) => p.kind === "decision" ? p.protected : last}
+  ];
+  series.forEach((spec) => {
+    let d = "";
+    let last = null;
+    points.forEach((p, i) => {
+      const v = spec.value(p, i, last);
+      if (v == null || Number.isNaN(v)) return;
+      if (spec.name === "protected" && p.kind === "decision") last = v;
+      if (spec.name === "protected" && last == null) return;
+      const yy = spec.name === "protected" ? y(last) : y(v);
+      d += (d ? " L " : "M ") + x(i) + " " + yy;
+    });
+    if (!d) return;
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", d);
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", spec.color);
+    path.setAttribute("stroke-width", "2");
+    svg.appendChild(path);
+  });
+}
+
+function drawBars() {
+  const host = document.getElementById("bars");
+  host.replaceChildren();
+  const grads = points.filter((p) => p.kind === "grad" || p.kind === "decision");
+  const max = grads.reduce((m, p) => Math.max(m, p.grad || 0), 0) || 1;
+  grads.forEach((p) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = p.action || "";
+    button.style.height = Math.max(4, ((p.grad || 0) / max) * 72) + "px";
+    button.title = (p.action || p.kind) + " " + (p.span || "");
+    button.addEventListener("click", () => show(p));
+    host.appendChild(button);
+  });
+}
+
+function show(p) {
+  document.getElementById("d-step").textContent = p.step ?? "—";
+  document.getElementById("d-span").textContent = p.span || "—";
+  document.getElementById("d-class").textContent = p.class || "—";
+  document.getElementById("d-branch").textContent = p.branch || "—";
+  document.getElementById("d-residual").textContent = p.residual || "—";
+}
+
+const latest = lastOf("decision") || lastOf("");
+if (latest) {
+  document.getElementById("subtitle").textContent = points.length + " samples";
+  document.getElementById("dev").textContent = fmt(latest.dev);
+  document.getElementById("elite").textContent = latest.hasElite ? fmt(latest.elite) : "—";
+  document.getElementById("protected").textContent = latest.kind === "decision" ? fmt(latest.protected) : "—";
+  document.getElementById("action").textContent = latest.action || latest.kind || "—";
+  show(latest);
+}
+drawChart();
+drawBars();
+</script>
+</body>
+</html>

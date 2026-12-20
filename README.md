@@ -329,6 +329,7 @@ Inside the container the default model endpoint is `http://host.docker.internal:
 
 ```text
 cmd/bench/       Unified benchmark CLI (micro / dag / swebench / swebench-dag / tbench)
+cmd/rsi/         DAG suite through RSI generations
 cmd/swebench/    Dedicated SWE-bench patch generation CLI
 cmd/perf/        Fresh-process deterministic performance measurements
 examples/claw/   Minimal executable example
@@ -337,6 +338,7 @@ examples/tbench/ Terminal-Bench Harbor adapter and containerized agent CLI
 eval/            Benchmark runner, metrics, and run helpers
 harness/         Agent loop, events, history, and subagent orchestration
 harness/dag/     Directed-graph run mode, graph store, graph tools, HTML renderer
+rsi/             Prompt-level self-improvement loop, loss, git generations, and training chart
 harness/goal/    Goal controller, judge, and audit store
 harness/mcp/     MCP client and transports
 harness/skills/  Skill discovery and loading
